@@ -5,9 +5,10 @@ import { buildWowAsset, getAsset, releaseWowAsset, texturesReady, wowPath, type 
 import { placementEuler } from '../world/placement'
 import type { Prefab } from './prefabs'
 import { fetchMesh, texturePreview } from './api'
-import { SaveThumbnail } from '../../../wailsjs/go/main/App'
+import { ClearThumbnailCache, SaveThumbnail } from '../wails/App'
 import { bytesToBase64 } from '../io/base64'
 import { ThumbQueue } from './thumbQueue'
+import { thumbReplaced, type ReplacedFiles } from './replaced'
 
 // Palette thumbnails. Models render into an offscreen target on the main
 // WebGL context (sharing GPU textures with the scene), then get cached as PNG
@@ -40,11 +41,50 @@ async function fromCache(key: string): Promise<string | null> {
 	}
 }
 
+/** The disk writes still going, by key, so {@link thumbOnDisk} can wait for one. */
+const writing = new Map<string, Promise<boolean>>()
+
 // Stored through a Go binding: request bodies on the custom scheme crash WebKitGTK.
 function toCache(key: string, blob: Blob) {
-	blob.arrayBuffer()
+	const done = blob
+		.arrayBuffer()
 		.then((b) => SaveThumbnail(VERSION + '|' + key, bytesToBase64(new Uint8Array(b))))
-		.catch((err) => console.warn('thumbnail cache write failed', key, err))
+		.then(
+			() => true,
+			(err) => {
+				console.warn('thumbnail cache write failed', key, err)
+				return false
+			},
+		)
+		.finally(() => writing.delete(key))
+	writing.set(key, done)
+}
+
+/**
+ * Makes the thumbnail of `key` (a model or prefab) and resolves true once it is in the disk cache, false
+ * if it could not be made or written: how the main page renders one for a tool window that has no
+ * renderer of its own (#911). Through the queue, so it waits its turn behind the tiles on screen.
+ */
+export function thumbOnDisk(key: string): Promise<boolean> {
+	return new Promise((resolve) => {
+		queue.request(
+			key,
+			0,
+			() => void (writing.get(key) ?? Promise.resolve(true)).then(resolve),
+			() => resolve(false),
+		)
+	})
+}
+
+/**
+ * Where a page without the Engine gets the thumbnails missing from the disk cache: a tool window's
+ * page (#911) asks the main page to render them, and then reads them from the cache. Null on the main page.
+ */
+let remoteRender: ((key: string) => Promise<boolean>) | null = null
+
+/** Makes this page's thumbnails come from the disk cache, the missing ones rendered by `render` (a tool window's page). */
+export function renderThumbsElsewhere(render: (key: string) => Promise<boolean>) {
+	remoteRender = render
 }
 
 // --- model rendering --------------------------------------------------------
@@ -183,11 +223,43 @@ async function produce(key: string): Promise<string> {
 	if (key.startsWith('tex:')) return texturePreview(key.slice(4), SIZE)
 	const cached = await fromCache(key)
 	if (cached) return cached
+	if (remoteRender) {
+		const made = (await remoteRender(key)) ? await fromCache(key) : null
+		if (!made) throw new Error('no thumbnail')
+		return made
+	}
 	const prefab = key.startsWith('prefab:') ? prefabs.get(key) : null
 	if (key.startsWith('prefab:') && !prefab) throw new Error('unknown prefab')
 	const blob = prefab ? await renderPrefab(prefab) : await renderModel(key)
 	toCache(key, blob)
 	return URL.createObjectURL(blob)
+}
+
+/**
+ * The window event telling the tiles which thumbnails were forgotten (`forgetThumbs`): its detail
+ * says of a key whether it was (`ThumbsForgotten`).
+ */
+export const THUMBS_FORGOTTEN = 'meld:thumbs-forgotten'
+
+/** The detail of `THUMBS_FORGOTTEN`: whether the thumbnail of `key` was forgotten. */
+export type ThumbsForgotten = (key: string) => boolean
+
+/**
+ * Forgets the thumbnails that may show a file an import wrote over (#922, #928), in memory and on
+ * disk, and tells the tiles showing one to ask again (`THUMBS_FORGOTTEN`): every model's, spawn
+ * look's and prefab's (which of them maps a replaced texture or holds a replaced model can't be told
+ * without loading it, and their disk keys are hashed), and the replaced textures' own. The client's
+ * disk cache is cleared, as Preferences' Clear does, so a later session makes them again too; a
+ * replace is rare.
+ */
+export async function forgetThumbs(files: ReplacedFiles): Promise<void> {
+	if (!files.models.size && !files.textures.size) return
+	const stale: ThumbsForgotten = (k) => !k.startsWith('tex:') || thumbReplaced(k, files)
+	const { release } = queue.forget(stale)
+	// Gone from the disk before a tile asks again, so it doesn't read the old picture back.
+	await ClearThumbnailCache().catch((err: unknown) => console.warn('thumbnail cache clear failed', err))
+	window.dispatchEvent(new CustomEvent<ThumbsForgotten>(THUMBS_FORGOTTEN, { detail: stale }))
+	release()
 }
 
 /**

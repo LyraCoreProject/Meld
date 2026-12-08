@@ -4,7 +4,7 @@ const { ui } = await P.state()
 P.e.newDocument(256, 'flat', 0, 'Probe')
 await P.frames(1)
 const WAIT = 120_000
-const root = () => document.querySelector('[aria-label="Quest editor"]')
+const root = () => document.querySelector('[data-editor="quest"]')
 const tab = (name) => [...(root()?.querySelectorAll('nav.tabs button') ?? [])].find((b) => b.textContent.trim().startsWith(name))
 const ref = (label) => [...(root()?.querySelectorAll('.ref') ?? [])].find((r) => r.querySelector('.label')?.textContent.trim() === label)
 const named = (label) => {
@@ -12,7 +12,7 @@ const named = (label) => {
 	return t && t !== '…' ? t : null
 }
 /** A plain field's label, by its label's start. */
-const plain = (label) => [...root().querySelectorAll('.grid > label')].find((l) => (l.querySelector('span')?.textContent ?? '').trim().replace(/·.*/, '').trim() === label)
+const plain = (label) => [...root().querySelectorAll('.grid > .cell > label, .grid > label')].find((l) => (l.querySelector('span')?.textContent ?? '').trim().replace(/·.*/, '').trim() === label)
 const type = (input, value) => {
 	input.value = value
 	input.dispatchEvent(new Event('input', { bubbles: true }))

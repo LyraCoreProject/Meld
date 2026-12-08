@@ -1,4 +1,4 @@
-// The asset browser's preview and the Preview window draw only while something moves (#589): a hovered tile's model spins a few seconds and stops, the pointer over the preview spins it again, the Preview window on a still helper shape draws nothing until Turn is checked, and Graphics › FPS limit caps their frames; prints the frames each drew in 2 s, idle and moving.
+// The asset browser's preview and the Preview window draw only while something moves (#589): a hovered tile's model spins a few seconds and stops, the pointer over the preview spins it again, the Preview window on a still helper shape draws nothing until Turn is checked, and Preferences › Graphics › FPS limit caps their frames; prints the frames each drew in 2 s, idle and moving.
 // touches: frontend/src/components/AssetPreview.svelte, frontend/src/components/CreaturePreview.svelte, frontend/src/components/ModelPreviewWindow.svelte, frontend/src/components/PaletteTile.svelte, frontend/src/lib/ui/previewRenderer.ts
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const { ui, prefs } = await P.state()
@@ -66,7 +66,7 @@ try {
 
 	// The Preview window on a still shape: one frame, then nothing until Turn is checked.
 	ui.modelPreview = { title: 'probe', type: 'helper:cube:4', scale: 1 }
-	const win = await P.until(() => document.querySelector('[role="dialog"][aria-label="Model preview"]'), 30_000, 'the Preview window')
+	const win = await P.until(() => document.querySelector('[data-ui="ModelPreviewWindow"]'), 30_000, 'the Preview window')
 	const winCanvas = win.querySelector('canvas')
 	const preview = counter(winCanvas)
 	await wait(1500)

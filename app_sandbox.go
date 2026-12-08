@@ -11,8 +11,6 @@ import (
 	"Meld/internal/sandbox"
 	"Meld/internal/vmangos"
 	"Meld/internal/wow"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // The probes' throwaway client (#368): a probe that checks a feature writing Meld's patch first turns
@@ -57,12 +55,13 @@ func (a *App) serverForWrite() (string, string, error) {
 }
 
 // optionalServerForWrite is the VMaNGOS server folder ("" when none is set) for a binding that writes
-// the world database only when one is set; errSandboxed when one is set while the sandbox is on.
+// the world database only when one is set (or an external database is connected, hasDB);
+// errSandboxed when one is set while the sandbox is on.
 func (a *App) optionalServerForWrite() (string, error) {
 	a.cfgMu.Lock()
 	server, sandboxed := a.cfg.VmangosPath, a.sandboxData != ""
 	a.cfgMu.Unlock()
-	if server != "" && sandboxed {
+	if (server != "" || externalOn()) && sandboxed {
 		return "", errSandboxed
 	}
 	return server, nil
@@ -76,10 +75,10 @@ type ClientSandbox struct {
 }
 
 // StartClientSandbox points every client read and write at a fresh throwaway copy of the client, for
-// a probe; only in `wails dev`. A sandbox already on starts again from a fresh copy.
+// a probe; only in a dev build (make dev or make dev-page). A sandbox already on starts again from a fresh copy.
 func (a *App) StartClientSandbox() (ClientSandbox, error) {
-	if a.ctx == nil || runtime.Environment(a.ctx).BuildType != "dev" {
-		return ClientSandbox{}, errors.New("the throwaway client is only for the probes, in wails dev")
+	if a.ctx == nil || !devBuild {
+		return ClientSandbox{}, errors.New("the throwaway client is only for the probes, in a dev build")
 	}
 	a.sandboxMu.Lock()
 	defer a.sandboxMu.Unlock()
@@ -119,14 +118,14 @@ func (a *App) StartClientSandbox() (ClientSandbox, error) {
 	a.cfgMu.Unlock()
 	a.sandboxGen++
 	gen := a.sandboxGen
-	a.sandboxStamp = sandbox.StampOf(filepath.Join(realData, clientpatch.Name(realData)))
+	a.sandboxStamp = sandbox.StampOf(vmangos.PatchPath(realData))
 	a.sandboxReal = realData
 	a.sandboxTimer = time.AfterFunc(sandboxLimit, func() {
 		a.sandboxMu.Lock()
 		defer a.sandboxMu.Unlock()
 		if a.sandboxGen == gen {
 			a.endSandboxLocked()
-			runtime.LogWarning(a.ctx, "The probes' throwaway client was on for 10 minutes and has ended.")
+			a.logWarning("The probes' throwaway client was on for 10 minutes and has ended.")
 		}
 	})
 	if err := a.wow.Open(data); err != nil {
@@ -154,7 +153,7 @@ func (a *App) EndClientSandbox() SandboxEnded {
 	}
 	before, real := a.sandboxStamp, a.sandboxReal
 	a.endSandboxLocked()
-	now := sandbox.StampOf(filepath.Join(real, clientpatch.Name(real)))
+	now := sandbox.StampOf(vmangos.PatchPath(real))
 	return SandboxEnded{WasOn: true, RealUnchanged: now == before, RealPatch: now}
 }
 

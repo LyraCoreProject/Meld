@@ -5,7 +5,7 @@
 import './runes.ts'
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { vmangos } from '../wailsjs/go/models'
+import { vmangos } from '../src/lib/wails/models'
 import type { Command } from '../src/lib/state/history'
 
 const { SpawnLayer, spawnKey } = await import('../src/lib/world/SpawnLayer.ts')
@@ -14,7 +14,7 @@ const { spawnAdd, spawnChange, spawnDelete } = await import('../src/lib/world/sp
 type Kind = 'monster' | 'object'
 
 function spawn(kind: Kind, guid: number, entry: number, x = 0): vmangos.WorldSpawn {
-	return vmangos.WorldSpawn.createFrom({
+	return {
 		kind,
 		guid,
 		entry,
@@ -28,7 +28,7 @@ function spawn(kind: Kind, guid: number, entry: number, x = 0): vmangos.WorldSpa
 		leader: 0,
 		pool: 0,
 		motherPool: 0,
-	})
+	} as Partial<vmangos.WorldSpawn> as vmangos.WorldSpawn
 }
 
 /** A layer holding `rows` as the world database's spawns. */
@@ -188,4 +188,52 @@ test('random edit sequences: every save leaves the database as the editor shows 
 		const shown = new Map(layer.spawns.map((s) => [spawnKey(s), { entry: s.entry, x: s.x }]))
 		assert.deepEqual(new Map([...db].sort()), new Map([...shown].sort()), `${where}: database and editor differ`)
 	}
+})
+
+test('a save of some edits marks only those saved: the left-out ones stay edits (#960)', () => {
+	const layer = loaded([spawn('monster', 10, 100, 1), spawn('monster', 20, 100, 2), spawn('object', 30, 300)])
+	spawnChange(layer, 'monster/10', { x: 5 }, 'Move')
+	spawnChange(layer, 'monster/20', { x: 6 }, 'Move')
+	spawnDelete(layer, 'object/30', 'Delete')
+	spawnAdd(layer, spawn('monster', 40, 200), 'Add')
+	assert.equal(layer.editCount(), 4)
+	layer.markSaved(['monster/10', 'object/30', 'monster/40'])
+	assert.deepEqual(editsOf(layer), [{ key: 'monster/20', guid: 20, entry: 100, created: false, deleted: false }])
+	// The saved move is the spawn's saved state now: moving it back is an edit again.
+	spawnChange(layer, 'monster/10', { x: 1 }, 'Move')
+	assert.deepEqual(
+		editsOf(layer).map((e) => e.key),
+		['monster/20', 'monster/10'],
+	)
+})
+
+test('spawns placed before the database spawns arrive stay, with their undo, when set keeps them (#1083)', () => {
+	const layer = new SpawnLayer()
+	const placed = spawn('monster', 50, 300, 4)
+	const cmd: Command = spawnAdd(layer, placed, 'Add')
+	const undone = spawn('object', 51, 400)
+	spawnAdd(layer, undone, 'Add').undo()
+	layer.set([spawn('monster', 10, 100), spawn('object', 11, 200)], true)
+	assert.equal(layer.get('monster/50'), placed)
+	assert.equal(layer.spawns.length, 3)
+	assert.deepEqual(editsOf(layer), [{ key: 'monster/50', guid: 50, entry: 300, created: true, deleted: false }])
+	cmd.undo()
+	assert.equal(layer.get('monster/50'), undefined)
+	assert.deepEqual(editsOf(layer), [])
+	cmd.redo()
+	assert.equal(layer.editCount(), 1)
+	// Without keepAdded (a reload that means to start over), every edit goes.
+	layer.set([spawn('monster', 10, 100)])
+	assert.equal(layer.get('monster/50'), undefined)
+	assert.deepEqual(editsOf(layer), [])
+})
+
+test('a placed spawn whose key the database now has gives way to the database row (#1083)', () => {
+	const layer = new SpawnLayer()
+	spawnAdd(layer, spawn('monster', 10, 300), 'Add')
+	const row = spawn('monster', 10, 100)
+	layer.set([row], true)
+	assert.equal(layer.get('monster/10'), row)
+	assert.equal(layer.spawns.length, 1)
+	assert.deepEqual(editsOf(layer), [])
 })

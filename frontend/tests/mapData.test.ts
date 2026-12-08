@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type { MapSnapshot } from '../src/lib/engine/Engine'
-import { dropOrphanParents, fromMapData, toMapData } from '../src/lib/io/mapData'
+import { dropOrphanParents, fromMapData, readBiomes, toMapData } from '../src/lib/io/mapData'
+import { newBiome } from '../src/lib/terrain/biome'
 import { bytesToBase64 } from '../src/lib/io/base64'
-import type { mapfile } from '../wailsjs/go/models'
+import type { mapfile } from '../src/lib/wails/models'
 import { encodeLiquids, LIQUID_MAGMA, liquidKindsOf, LiquidMap, liquidType, newLayer, rememberLiquidKinds, tileLiquidType } from '../src/lib/water/liquids'
 
 const SIZE = 16
@@ -164,7 +165,7 @@ function fullSnapshot(): MapSnapshot {
 		vmangos: {
 			dir: 'C:\\WoW\\vmangos\\data',
 			mapId: 800,
-			info: { type: 1, name: 'Test Dungeon', areaId: 12, loadingScreen: 3, maxPlayers: 5, ghostMap: 0, ghostX: 1.5, ghostY: -2.5, wmoOnly: true },
+			info: { type: 1, name: 'Test Dungeon', areaId: 12, loadingScreen: 3, maxPlayers: 5, resetDelay: 7, ghostMap: 0, ghostX: 1.5, ghostY: -2.5, wmoOnly: true },
 			tileX: 30,
 			tileY: 61,
 			tiles: '1101',
@@ -197,6 +198,18 @@ function fullSnapshot(): MapSnapshot {
 			},
 			{ id: 9, name: 'Palisade', kind: 'fence', points: [{ x: 3, y: 0, z: 3 }], width: 2, falloff: 0, grade: 0, texture: '', edge: 0, depth: 1, liquid: 2, model: 'm2:World\\Fence.m2', spacing: 3, turn: 90 },
 		],
+		pathApplies: [
+			{
+				pathId: 4,
+				record: {
+					heights: { index: Int32Array.from([0, 5, (SIZE + 1) ** 2 - 1]), before: Float32Array.from([1.5, -2, 300.25]) },
+					paint: { chunks: Int32Array.from([3, 1]), weights: ramp(2 * 32 * 32 * 4), slots: Uint8Array.from([0, 1, 255, 255, 2, 255, 255, 255]) },
+					liquids: { chunks: Int32Array.from([2, 0]), layers: [[], [{ ...newLayer(2, 4.5), depth: new Float32Array(81).fill(51 / 255) }]] },
+					models: null,
+				},
+			},
+			{ pathId: 9, record: { heights: null, paint: null, liquids: null, models: { ids: Int32Array.from([7, 8]), type: 'm2:World\\Fence.m2' } } },
+		],
 		heights: ramp((SIZE + 1) ** 2 * 4),
 		weights: ramp(64 * 64 * 4),
 		chunkSlots: ramp(CHUNKS * 4),
@@ -205,6 +218,8 @@ function fullSnapshot(): MapSnapshot {
 		liquidKinds: { 30: 'magma', 31: 'slime' },
 		chunkData: { areaIds, chunkFlags: new Uint8Array([1, 0, 1, 0]), noEffect: ramp(SIZE * SIZE).map((v) => v & 1) },
 		shadows: ramp(SIZE * SIZE * 8),
+		biomes: [newBiome('Forest', ['Tileset\\Elwynn\\ElwynnGrassBase.blp'])],
+		biomeMap: ramp(SIZE * SIZE).map((v) => v & 1),
 	}
 }
 
@@ -275,7 +290,7 @@ describe('the .wmap snapshot round trip (#431, where #120 and #161 were)', () =>
 
 	test('a server folder with partial map facts fills the rest from the defaults', () => {
 		const m = fromMapData({ ...reread(snapshot(true), 6), vmangos: { dir: 'd', mapId: 5, info: { name: 'Old' } } } as unknown as mapfile.MapData)
-		expect(m.vmangos).toEqual({ dir: 'd', mapId: 5, info: { type: 0, name: 'Old', areaId: 0, loadingScreen: 0, maxPlayers: 0, ghostMap: -1, ghostX: 0, ghostY: 0 } })
+		expect(m.vmangos).toEqual({ dir: 'd', mapId: 5, info: { type: 0, name: 'Old', areaId: 0, loadingScreen: 0, maxPlayers: 0, resetDelay: 0, ghostMap: -1, ghostX: 0, ghostY: 0 } })
 		const none = fromMapData({ ...reread(snapshot(true), 6), vmangos: { dir: 'd', mapId: 5 } } as unknown as mapfile.MapData)
 		expect(none.vmangos).toEqual({ dir: 'd', mapId: 5, info: undefined })
 	})
@@ -379,5 +394,26 @@ describe('every readable .wmap version opens (#431)', () => {
 		expect(fromMapData(reread(m, 7))).toEqual(m)
 		const old = open(6, { ...v6, vmangos: { dir: 'Isle', mapId: 1900 } })
 		expect(old.vmangos).toEqual({ dir: 'Isle', mapId: 1900, info: undefined })
+	})
+})
+
+describe('the Biome Brush biomes and biome map (#958, format 9)', () => {
+	test('round-trip through a save, and a list that is not biomes reads as none', () => {
+		const biomeMap = new Uint8Array(SIZE * SIZE)
+		biomeMap[0] = 1
+		biomeMap[SIZE * SIZE - 1] = 2
+		const forest = newBiome('Forest', ['Tileset/Elwynn/ElwynnGrassBase.blp'])
+		const rock = newBiome('Rock')
+		const s = { ...snapshot(true), biomes: [forest, rock], biomeMap }
+		const m = fromMapData(reread(s, 9))
+		expect(m.biomes).toEqual([forest, rock])
+		expect([...m.biomeMap!]).toEqual([...biomeMap])
+		// None painted: neither goes out.
+		const none = toMapData({ ...snapshot(true), biomes: [], biomeMap: null })
+		expect(none.biomes).toBeUndefined()
+		expect(none.biomeMap).toBeUndefined()
+		expect(fromMapData(reread(snapshot(true), 8)).biomes).toEqual([])
+		expect(readBiomes([{ name: 'x' }])).toEqual([])
+		expect(readBiomes('Forest')).toEqual([])
 	})
 })

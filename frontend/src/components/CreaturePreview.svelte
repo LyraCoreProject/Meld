@@ -6,6 +6,7 @@
 	import { fetchMesh } from '../lib/wow/api'
 	import { ModelAnimation, modelMesh } from '../lib/world/Animator'
 	import { ParticleLayer, PreviewSet } from '../lib/world/ParticleLayer'
+	import { newFrameView } from '../lib/world/frameView'
 	import { prefs } from '../lib/state/editor.svelte'
 	import { spawnType } from '../lib/world/spawnInfo'
 	import { materialsMove, PREVIEW_SPIN, PreviewRenderer } from '../lib/ui/previewRenderer'
@@ -64,8 +65,9 @@
 	const particles = new ParticleLayer(unplaced)
 	particles.light.setRGB(0.95, 0.95, 0.95)
 	scene.add(particles.group)
-	const frustum = new THREE.Frustum()
 	const viewProj = new THREE.Matrix4()
+	// The particles' view: no room, no gate (#563).
+	const frame = newFrameView(camera)
 
 	function drop() {
 		if (mesh) {
@@ -84,9 +86,11 @@
 		animation?.update(now - start)
 		view.place()
 		camera.updateMatrixWorld()
-		frustum.setFromProjectionMatrix(viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+		frame.frustum.setFromProjectionMatrix(viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+		frame.dt = dt
+		frame.animMs = prefs.animations === false ? 0 : now - start
 		particles.enabled = prefs.particles !== false
-		particles.update(null, null, dt, prefs.animations === false ? 0 : now - start, camera, frustum)
+		particles.update(frame, null, null)
 		return spinning || animation !== null || moves || (particles.enabled && !!shown && (shown.emitters.length > 0 || shown.ribbons.length > 0))
 	}
 
@@ -230,7 +234,10 @@
 	.view:active {
 		cursor: grabbing;
 	}
+	/* Out of flow (#890): the canvas's buffer, a pixel off its laid-out size under an Interface size above 1, never sizes the host box. */
 	canvas {
+		position: absolute;
+		inset: 0;
 		width: 100%;
 		height: 100%;
 		display: block;
@@ -240,18 +247,18 @@
 		left: 10px;
 		top: 8px;
 		font-size: 12px;
-		color: var(--text-dim);
+		color: var(--preview-text);
 		pointer-events: none;
 	}
 	.warn {
-		color: var(--danger-text);
+		color: var(--preview-danger);
 	}
 	.spin {
 		position: absolute;
 		right: 10px;
 		bottom: 8px;
 		font-size: 12px;
-		color: var(--text-dim);
+		color: var(--preview-text);
 	}
 	.dim {
 		margin: 0;

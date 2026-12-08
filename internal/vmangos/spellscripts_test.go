@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"Meld/internal/testclient"
 	"Meld/internal/wow"
 )
 
@@ -58,6 +59,7 @@ func TestSpellScriptsLive(t *testing.T) {
 	if dir == "" || server == "" {
 		t.Skip("WOW_DIR or VMANGOS_DIR not set")
 	}
+	testclient.AllowDatabase(t)
 	dataDir, err := wow.ResolveDataDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +87,7 @@ func TestSpellScriptsLive(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0].Name != SpellPath {
 		t.Fatalf("files %v %v", files, err)
 	}
-	tb, err := parseDBC(files[0].Data)
+	tb, err := parseTable(files[0].Data, dbcSpell)
 	if err != nil {
 		t.Fatal(err)
 	}

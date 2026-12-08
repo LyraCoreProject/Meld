@@ -11,7 +11,7 @@ import (
 	"Meld/internal/stdb"
 )
 
-// Read docs/architecture/client.md, "LyraCore creatures", before changing these field mappings.
+// Read LYRACORE.md, "LyraCore creatures", before changing these field mappings.
 type lyraCreatureFields struct {
 	Name             string  `json:"name" editor:"name"`
 	Subname          string  `json:"subname" editor:"subname"`

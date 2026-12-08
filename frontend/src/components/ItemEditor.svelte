@@ -1,9 +1,28 @@
 <script lang="ts">
+	import { createSearch } from '../lib/ui/search.svelte'
 	import { copyItems } from '../lib/ui/copyId'
-	import { CreateItem, CreateItemOfKind, ExportItems, ImportItems, ItemDisplayVariant, ItemModelLook, ListItemKinds, OpenItemsDialog, PlanItemImport, ReadItemTemplate, SaveItem, SearchItemsSorted } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
-	import { prefs, setStatus, ui } from '../lib/state/editor.svelte'
-	import { askImport as planImport, copyCommand as copyGmCommand, exportRow, runImport } from '../lib/ui/templateIo'
+	import {
+		CreateItem,
+		CreateItemOfKind,
+		DeleteItem,
+		ExportItems,
+		ImportItems,
+		ItemDisplayVariant,
+		ItemModelLook,
+		ItemPatches,
+		ListItemKinds,
+		OpenItemsDialog,
+		PlanItemDelete,
+		PlanItemImport,
+		ReadItemTemplate,
+		SaveItem,
+		SearchItemsSorted,
+	} from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
+	import { prefs, setStatus, ui, type ContextItem } from '../lib/state/editor.svelte'
+	import { characterItems, mailAction } from '../lib/io/gameCharacter'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
+	import { askImport as planImport, carriedText, copyCommand as copyGmCommand, exportRow, runImport } from '../lib/ui/templateIo'
 	import { TemplateEditor, checkRefused, tabChangeCounts } from '../lib/ui/templateEditor.svelte'
 	import { HELD_TYPES, INVENTORY_TYPES, ITEM_CLASSES, itemTabs, SHOOTS_LIKE, slotKind, subclassOptions } from '../lib/world/itemFields'
 	import { tabOfColumn } from '../lib/world/questFields'
@@ -17,6 +36,7 @@
 	import ItemTooltipBox from './ItemTooltipBox.svelte'
 	import EditorFrame from './EditorFrame.svelte'
 	import TemplateFields from './TemplateFields.svelte'
+	import { shareForget } from '../lib/toolwin/editorPage'
 
 	// The item editor (#353, Tools › Items…): find an item or make one (blank, or a copy of the open
 	// one), edit every column of its item_template row on tabs, and see it as the game shows it: its
@@ -25,6 +45,10 @@
 	// grid of their icons (hovering one previews it) or typed, and its icon can be picked apart from
 	// the model: Save then makes the display that pairs them. Save writes the row to the world database; Export writes items to an SQL
 	// script, and Import reads one back. The server reads items when it starts.
+
+	// In the desktop app it opens as its own OS window (#912, components/toolwin/EditorToolWindow.svelte),
+	// which runs it whole on that page's own `ui.itemEditor`, and tells it here when it has unsaved changes.
+	let { onunsaved }: { onunsaved?: (unsaved: boolean) => void } = $props()
 
 	const target = $derived(ui.itemEditor)
 
@@ -49,12 +73,16 @@
 			pendingIcon = ''
 			pendingVisual = -1
 			changing = ''
+			deletePlan = null
 		},
 		onrevert: () => {
 			pendingIcon = ''
 			pendingVisual = -1
 		},
-		onclose: () => (plan = null),
+		onclose: () => {
+			plan = null
+			deletePlan = null
+		},
 	})
 	ed.follow(() => target)
 	const record = $derived(ed.record)
@@ -85,7 +113,20 @@
 		})
 	}
 
-	/** Forgets what the session knows of items that changed, so tooltips and pickers read them again. */
+	$effect(() => onunsaved?.(unsaved))
+
+	/** Opens the editor on `t` (its window was opened again on another item), asking about unsaved changes first. */
+	export function openTarget(t: { entry: number }) {
+		if (!target) ui.itemEditor = t
+		else open(t.entry)
+	}
+
+	/** Closes the editor, asking first with unsaved changes: its window's own close button (#912). */
+	export function askClose() {
+		ed.close()
+	}
+
+	/** Forgets what the session knows of items that changed, so tooltips and pickers read them again (in the main window too, #912). */
 	function forgetItems(entries: number[]) {
 		forgetEquipBonuses()
 		forgetLooks()
@@ -93,11 +134,19 @@
 			forgetItemRow(e)
 			forgetName('item', e)
 		}
+		shareForget({ items: entries })
 		searchVersion++
 		kinds = []
 	}
 
-	const RESTART = 'Restart the world server for the server to use it; the game asks for the item again when it starts from Meld.'
+	/** The client's displays changed: forgets their icons and the look picker's list, here and in the main window. */
+	function forgetDisplays(icons: boolean) {
+		if (icons) forgetItemIcons()
+		forgetLooks()
+		shareForget({ itemIcons: icons, looks: true })
+	}
+
+	const RESTART = `${SERVER_RELOADS} The game asks for the item again when it starts from Meld.`
 
 	function save() {
 		const r = record
@@ -110,7 +159,7 @@
 				if (lookChanges) {
 					const d = await ItemDisplayVariant(display, pendingIcon, pendingVisual)
 					if (d.added) {
-						forgetItemIcons()
+						forgetDisplays(true)
 						const what = [pendingIcon, pendingVisual >= 0 ? `shooting like ${SHOOTS_LIKE[subclass] ?? 'its weapon'}` : ''].filter(Boolean).join(', ')
 						added = ` Added display ${d.id} (its model with ${what}) to the client's patch.`
 					}
@@ -125,6 +174,7 @@
 				if (result?.live && !(await ed.load(r.entry))) throw new Error('Item saved, but reading it back failed. Reload before editing again.')
 				ed.markSaved()
 				forgetItems([r.entry])
+				forgetDisplays(false)
 				ed.note = `Saved ${n} ${n === 1 ? 'value' : 'values'} of ${values.name} (item ${r.entry}) to the world database.${added} ${result?.live ? 'Live now. Meld clears the local item cache for the next launch.' : RESTART}${skipped}`
 				setStatus(ed.note, 10000)
 			},
@@ -133,12 +183,61 @@
 		)
 	}
 
+	// Delete (#676): read what goes (rows of each table, quests that name the item, what is left
+	// naming it, characters that own one), ask, then remove it; nothing is written before the
+	// confirmation. Characters' items are only counted.
+	let deletePlan = $state<vmangos.ItemDeletePlan | null>(null)
+	let deleting = $state(false)
+
+	async function askDelete() {
+		if (!record) return
+		plan = null
+		ed.error = ''
+		ed.note = ''
+		try {
+			deletePlan = await PlanItemDelete(record.entry)
+		} catch (err) {
+			ed.error = String(err)
+		}
+	}
+
+	async function confirmDelete() {
+		if (!record || !deletePlan) return
+		const entry = record.entry
+		const name = deletePlan.name || `item ${entry}`
+		deleting = true
+		ed.error = ''
+		try {
+			await DeleteItem(entry)
+			forgetItems([entry])
+			forgetDisplays(false)
+			deletePlan = null
+			pendingIcon = ''
+			pendingVisual = -1
+			ui.itemEditor = { entry: 0 }
+			ed.note = `Deleted item ${entry}, ${name}, from the world database. Restart the world server for the server to drop it.`
+			setStatus(ed.note, 10000)
+		} catch (err) {
+			ed.error = String(err)
+		} finally {
+			deleting = false
+		}
+	}
+
+	/** A count of rows of a table, as the confirmation lists it. */
+	const rowsOf = (r: vmangos.QuestDeleteCount) => `${r.count} ${r.count === 1 ? 'row' : 'rows'} of ${r.table}`
+
 	// Find: items by name or entry.
 	let query = $state('')
-	let found = $state<vmangos.ItemRef[]>([])
-	let searching = $state(false)
+	// The results keep the order they were found in, so the number on the right follows the list
+	// on screen, not a sort picked while its search still runs (#966).
+	const search = createSearch((k: { q: string; sort: string; desc: boolean; patch: number }) => SearchItemsSorted(k.q, k.sort, k.desc, k.patch).then((r) => ({ sort: k.sort, items: r ?? [] })), {
+		empty: { sort: 'name', items: [] as vmangos.ItemRef[] },
+		onError: (err) => (ed.error = String(err)),
+	})
+	const found = $derived(search.results.items)
+	const searching = $derived(search.searching)
 	let searchVersion = $state(0)
-	let timer = 0
 	/** The search's orders (#677), done in SQL before its limit of 100, so a broad search gives the highest items, not the first by name. */
 	const SORTS: [string, string][] = [
 		['name', 'Name'],
@@ -146,30 +245,28 @@
 		['quality', 'Quality'],
 		['itemLevel', 'Item level'],
 		['requiredLevel', 'Required level'],
+		['dps', 'Damage per second'],
 	]
-	/** The number a result shows on the right: its entry, or the level it is sorted by. */
-	const sideNumber = (i: vmangos.ItemRef) => (prefs.itemSort === 'itemLevel' ? `ilvl ${i.itemLevel ?? 0}` : prefs.itemSort === 'requiredLevel' ? `lvl ${i.requiredLevel ?? 0}` : String(i.entry))
+	/** The number a result shows on the right: its entry, or the level or damage per second it is sorted by (a dash for an item that isn't a weapon). */
+	const sideNumber = (i: vmangos.ItemRef, sort: string) =>
+		sort === 'itemLevel' ? `ilvl ${i.itemLevel ?? 0}` : sort === 'requiredLevel' ? `lvl ${i.requiredLevel ?? 0}` : sort === 'dps' ? (i.dps ? `${i.dps.toFixed(1)} dps` : '–') : String(i.entry)
+	/** The content patches that introduced items (#966), which the patch filter offers; VMaNGOS numbers them from 0 for 1.2 to 10 for 1.12. */
+	let patches = $state<number[]>([])
+	const patchName = (p: number) => `Patch 1.${p + 2}`
+	$effect(() => {
+		ItemPatches().then(
+			(p) => (patches = p ?? []),
+			// Without a world database the search says why; the filter just offers no patch.
+			() => (patches = []),
+		)
+	})
 	$effect(() => {
 		const q = query.trim()
 		const sort = prefs.itemSort
 		const desc = prefs.itemSortDesc
+		const patch = prefs.itemPatch
 		void searchVersion
-		clearTimeout(timer)
-		if (!q) {
-			found = []
-			return
-		}
-		timer = window.setTimeout(async () => {
-			searching = true
-			try {
-				const r = await SearchItemsSorted(q, sort, desc)
-				if (q === query.trim() && sort === prefs.itemSort && desc === prefs.itemSortDesc) found = r ?? []
-			} catch (err) {
-				ed.error = String(err)
-			} finally {
-				searching = false
-			}
-		}, 250)
+		search.set(q || patch >= 0 ? { q, sort, desc, patch } : null)
 	})
 
 	// A new item: a kind of item (a bow, a cloth chest…) with the usual basics of the database's items
@@ -249,16 +346,19 @@
 		}
 	}
 
-	// Export and import: SQL scripts of item_template rows.
+	// Export and import: SQL scripts of item_template rows, with each item's contents and what it names by ID (#1044).
 	function exportItem() {
 		if (record) void exportRow(ed, { kind: 'item', entry: record.entry, name: saved.name, unsaved, write: ExportItems })
 	}
 
 	/** An import being confirmed: the script's path and what it writes. */
 	let plan = $state<{ path: string; plan: vmangos.ItemImport } | null>(null)
+	/** The contents an import replaces, as its plan bar lists them. */
+	const contentsText = (l: vmangos.ListImport) => `${l.what} of ${l.of} ${l.entry} (${l.rows}${l.had ? `, replacing ${l.had}` : ''})`
 	let importing = $state(false)
 
 	function askImport() {
+		deletePlan = null
 		planImport(ed, { pick: OpenItemsDialog, plan: PlanItemImport, set: (p) => (plan = p) })
 	}
 
@@ -435,6 +535,15 @@
 		return copyGmCommand(ed, command, `paste it in the game's chat as a GM to get ${i.name || `item ${i.entry}`} (or give it to the player you have selected). A new or changed item needs the world server restarted first.`)
 	}
 
+	/**
+	 * Mail the item to the Game Login character (#962): one, and a stack when it is the open item and
+	 * stacks (its saved Stacks to, which the server knows).
+	 */
+	function mailItems(i: vmangos.ItemRef): ContextItem[] {
+		const stack = i.entry === target?.entry ? Number(saved.stackable) || 1 : 1
+		return characterItems([mailAction(i.entry, i.name), ...(stack > 1 ? [mailAction(i.entry, i.name, stack)] : [])])
+	}
+
 	/** A search result's right-click menu: open it, or copy the command that gives it in the game. */
 	function resultMenu(e: MouseEvent, i: vmangos.ItemRef) {
 		e.preventDefault()
@@ -445,6 +554,7 @@
 			items: [
 				{ label: 'Open', run: () => open(i.entry) },
 				{ label: `Copy ${addItemCommand(i.entry)} to the clipboard`, run: () => void copyItemCommand(i) },
+				...mailItems(i),
 				{ separator: true },
 				...copyItems({ ids: [{ what: 'item entry', id: i.entry }, ...(i.displayId > 0 ? [{ what: 'display id', id: i.displayId }] : [])], name: i.name }),
 			],
@@ -455,13 +565,14 @@
 	function back(): boolean {
 		if (changing) endChange()
 		else if (plan) plan = null
+		else if (deletePlan) deletePlan = null
 		else return false
 		return true
 	}
 </script>
 
 {#if target}
-	<EditorFrame {ed} label="Item editor" z={165} unsavedText={`${changeCount + lookChanges} unsaved ${changeCount + lookChanges === 1 ? 'change' : 'changes'} to the item.`} blocked={() => !!ui.contextMenu} {back}>
+	<EditorFrame {ed} kind="item" label="Item editor" z="editor-3" unsavedText={`${changeCount + lookChanges} unsaved ${changeCount + lookChanges === 1 ? 'change' : 'changes'} to the item.`} blocked={() => !!ui.contextMenu} {back}>
 		{#snippet title()}
 			{#if target.entry > 0}
 				<h2 style:color={QUALITY_VARS[Number(values.quality)] ?? undefined}><ItemIcon displayId={iconShown ? 0 : display} icon={iconShown} size={20} /> {values.name || saved.name || 'Item'}</h2>
@@ -476,15 +587,39 @@
 		{#snippet actions()}
 			<button onclick={askImport} title="Read items from an SQL script into the world database">Import…</button>
 			{#if record}
-				<button onclick={exportItem} title="Write this item to an SQL script">Export…</button>
+				<button onclick={exportItem} title="Write this item, with its contents, pages and disenchant loot, to an SQL script">Export…</button>
 				<button disabled={!unsaved || ed.saving} onclick={() => ed.revert()}>Revert</button>
 				<button class="active" disabled={!unsaved || ed.saving} onclick={save}>
 					{ed.saving ? 'Saving…' : unsaved ? `Save item (${changeCount + lookChanges})` : 'Saved'}
 				</button>
+				<button class="danger" disabled={ed.saving || deleting} onclick={askDelete} title="Remove this item from the world database">Delete item…</button>
 			{/if}
 		{/snippet}
 		{#snippet bars()}
+			{#if deletePlan && record}
+				<div class="bar warn plan">
+					<div class="what">
+						<strong>Delete {deletePlan.name || 'item'} (item {record.entry}) from the world database?</strong>
+						<span>Removes {deletePlan.rows.map(rowsOf).join(', ')}.</span>
+						{#if deletePlan.quests.length}
+							<span>Quests that name it lose that item (set to 0, with its count): {deletePlan.quests.map((q) => `${q.title || 'quest'} (${q.quest}: ${q.columns.join(', ')})`).join('; ')}.</span>
+						{/if}
+						{#if deletePlan.kept.length}
+							<span>Left naming a missing item: {deletePlan.kept.map(rowsOf).join(', ')}.</span>
+						{/if}
+						{#if deletePlan.characters > 0}
+							<span>{deletePlan.characters} {deletePlan.characters === 1 ? 'character owns' : 'characters own'} one (carried, banked or in the mail). Their items are not touched.</span>
+						{:else if deletePlan.characters < 0}
+							<span>The characters database could not be read, so characters that own one are not counted.</span>
+						{/if}
+						<span>Unsaved changes to this item are lost. This cannot be undone, unless you exported it first.</span>
+					</div>
+					<button onclick={() => (deletePlan = null)}>Keep it</button>
+					<button class="danger" disabled={deleting} onclick={confirmDelete}>{deleting ? 'Deleting…' : 'Delete item'}</button>
+				</div>
+			{/if}
 			{#if plan}
+				{@const lists = (plan.plan.lists ?? []).filter((l) => l.rows || l.had)}
 				<div class="bar warn plan">
 					<div class="what">
 						<strong>Import {plan.plan.items.length} item {plan.plan.items.length === 1 ? 'row' : 'rows'} into the world database?</strong>
@@ -494,9 +629,15 @@
 								.map((i) => `${i.name || 'item'} (${i.entry}${i.patch ? `, patch ${i.patch}` : ''}${i.exists ? ', replaces it' : ', new'})`)
 								.join('; ')}{plan.plan.items.length > 12 ? `; and ${plan.plan.items.length - 12} more` : ''}.
 						</span>
-						{#if plan.plan.skipped}<span>{plan.plan.skipped} other {plan.plan.skipped === 1 ? 'statement is' : 'statements are'} left out: only item_template rows are imported.</span>{/if}
-						{#if plan.plan.unknown?.length}<span>Columns this server's item_template lacks are left out: {plan.plan.unknown.join(', ')}.</span>{/if}
-						<span>A replaced item can't be brought back, unless you exported it first.</span>
+						{#if lists.length}
+							<span>Replaces the contents: {lists.slice(0, 12).map(contentsText).join('; ')}{lists.length > 12 ? `; and ${lists.length - 12} more` : ''}.</span>
+						{/if}
+						{#if plan.plan.carried?.length}<span>{carriedText(plan.plan.carried)}</span>{/if}
+						{#if plan.plan.missingItems?.length}<span>Items this world database lacks, which the loot then lists but the server leaves out: {plan.plan.missingItems.join(', ')}. Import them first.</span>{/if}
+						{#if plan.plan.others}<span>{plan.plan.others} {plan.plan.others === 1 ? 'statement or row is' : 'statements and rows are'} of items, loot lists or pages the script's items don't name, and left out.</span>{/if}
+						{#if plan.plan.skipped}<span>{plan.plan.skipped} other {plan.plan.skipped === 1 ? 'statement is' : 'statements are'} left out: only item_template rows, their contents, pages and loot are imported.</span>{/if}
+						{#if plan.plan.unknown?.length}<span>Columns this server's tables lack are left out: {plan.plan.unknown.join(', ')}.</span>{/if}
+						<span>A replaced item or its contents can't be brought back, unless you exported it first.</span>
 					</div>
 					<button onclick={() => (plan = null)}>Cancel</button>
 					<button class="active" disabled={importing} onclick={confirmImport}>{importing ? 'Importing…' : 'Import'}</button>
@@ -516,17 +657,22 @@
 						>{prefs.itemSortDesc ? '↓' : '↑'}</button
 					>
 				</div>
+				<select bind:value={prefs.itemPatch} aria-label="Items of patch" title="Only the items a content patch introduced (with no name typed, all of them)">
+					<option value={-1}>Any patch</option>
+					{#each patches as p (p)}<option value={p}>New in {patchName(p)}</option>{/each}
+					{#if prefs.itemPatch >= 0 && !patches.includes(prefs.itemPatch)}<option value={prefs.itemPatch}>New in {patchName(prefs.itemPatch)}</option>{/if}
+				</select>
 				<ul class="found" aria-label="Items found">
 					{#each found as i (i.entry)}
 						<li>
 							<button class:on={i.entry === target.entry} onclick={() => open(i.entry)} oncontextmenu={(e) => resultMenu(e, i)} title="Right-click to copy its entry, its name or the command that gives it in the game">
 								<ItemIcon displayId={i.displayId} />
 								<span class="name" style:color={i.entry === target.entry ? undefined : QUALITY_VARS[i.quality]}>{i.name || '(no name)'}</span>
-								<span class="dim" title="Item {i.entry}">{sideNumber(i)}</span>
+								<span class="dim" title="Item {i.entry}">{sideNumber(i, search.results.sort)}</span>
 							</button>
 						</li>
 					{:else}
-						<li class="dim">{searching ? 'Searching…' : query.trim() ? 'No item matches.' : 'Type a name to search the world database.'}</li>
+						<li class="dim">{searching ? 'Searching…' : query.trim() || prefs.itemPatch >= 0 ? 'No item matches.' : 'Type a name to search the world database.'}</li>
 					{/each}
 				</ul>
 			</aside>

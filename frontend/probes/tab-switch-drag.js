@@ -1,5 +1,5 @@
 // A tab switch in the middle of a gizmo drag ends the drag on the tab it began in (#549): the turned model keeps its turn with one undo step in that tab's History, the other tab's History gets nothing, and moves after the switch touch neither tab; the same for a group of two, and a brush-size drag is dropped.
-// touches: frontend/src/lib/engine/TransformGizmo.ts, frontend/src/lib/engine/GizmoDrag.ts, frontend/src/lib/tools/ObjectTools.ts, frontend/src/lib/engine/Engine.ts
+// touches: frontend/src/lib/engine/TransformGizmo.ts, frontend/src/lib/engine/GizmoDrag.ts, frontend/src/lib/world/objectCommands.ts, frontend/src/lib/engine/Engine.ts
 const e = P.e
 const { editor } = await P.state()
 const { selectObjects } = await P.app('/src/lib/state/selection.ts')
@@ -42,7 +42,7 @@ const turnAcrossSwitch = async () => {
 	}
 	e.switchDocument(other.id)
 	await P.frames(1)
-	const onB = e.doc === other
+	const onB = e.debug.doc === other
 	for (let i = 5; i <= 8; i++) {
 		P.pointer('pointermove', at[0] + i * 0.03, at[1] + i * 0.02, { buttons: 1 })
 		await P.frames(1)
@@ -69,7 +69,7 @@ out.one = { ...one, turned: +turned.toFixed(3) }
 // Back on A, the step undoes the turn.
 e.switchDocument(docA.id)
 await P.frames(1)
-const backOnA = e.doc === docA
+const backOnA = e.debug.doc === docA
 e.history.undo()
 await P.frames(1)
 out.one.undone = cube.rotY === 0

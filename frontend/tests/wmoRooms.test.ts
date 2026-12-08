@@ -5,8 +5,9 @@
 // building gates nothing), #156 (the camera's room's spawns are drawn) and #300 (the eye must be in
 // the room's box) are checked without the probes' client and 90 s runs.
 import './runes.ts'
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { navGroup } from './support/wmo.ts'
 import * as THREE from 'three'
 import type { ModelAsset } from '../src/lib/models/assets.ts'
 import type { WorldObject } from '../src/lib/world/ObjectLayer.ts'
@@ -14,11 +15,7 @@ import { WmoRooms, type RoomLayer } from '../src/lib/world/WmoRooms.ts'
 import { RoomFlood } from '../src/lib/world/wmoFlood.ts'
 import { RoomAdmit } from '../src/lib/world/roomAdmit.ts'
 import { addRoomGate, beginRoomGates, endRoomGates, patchRoomGate, ROOM_MAX_GATED, ROOM_MAX_GROUPS } from '../src/lib/world/roomGate.ts'
-import { toModel, type WmoNav, type WmoNavGroup } from '../src/lib/world/wmoRoom.ts'
-
-function group(min: number[], max: number[], refStart: number, refCount: number): WmoNavGroup {
-	return { flags: 0, min: min as [number, number, number], max: max as [number, number, number], refStart, refCount, fogs: [0, 0, 0, 0], name: '' }
-}
+import { toModel, type WmoNav } from '../src/lib/world/wmoRoom.ts'
 
 /** A floor from x0 to x1 (|y| up to 10) at height 0, in WoW axes. */
 function floor(x0: number, x1: number): Float32Array {
@@ -33,7 +30,7 @@ function floor(x0: number, x1: number): Float32Array {
 function building(): WmoNav {
 	const door = (x: number) => [x, -2, 0, x, 2, 0, x, 2, 4, x, -2, 4]
 	return {
-		groups: [group([-10, -10, 0], [0, 10, 10], 0, 1), group([0, -10, 0], [10, 10, 10], 1, 2), group([10, -10, 0], [20, 10, 10], 3, 1), group([20, -10, 0], [30, 10, 20], 4, 0)],
+		groups: [navGroup(0, [-10, -10, 0], [0, 10, 10], 0, 1), navGroup(0, [0, -10, 0], [10, 10, 10], 1, 2), navGroup(0, [10, -10, 0], [20, 10, 10], 3, 1), navGroup(0, [20, -10, 0], [30, 10, 20], 4, 0)],
 		portalVerts: [...door(0), ...door(10)],
 		portals: [
 			{ start: 0, count: 4, plane: [1, 0, 0, 0] },
@@ -278,7 +275,7 @@ test('inside a hidden building, or with the Objects layer hidden, the camera is 
 	rooms.update(layer, eye, noGround)
 	assert.equal(groupOf(rooms), 0, 'shown again, the room again')
 
-	// View › Layers › Objects off.
+	// Show › Objects off.
 	layer.group.visible = false
 	rooms.update(layer, eye, noGround)
 	assert.equal(rooms.current, null)
@@ -305,4 +302,37 @@ test('the gate takes ROOM_MAX_GATED placements a frame, and a frame without gate
 	beginRoomGates()
 	endRoomGates()
 	assert.equal(uniforms.roomCount.value, 0)
+})
+
+test("the world around a region (#897): its buildings have rooms and floors, kept apart from the block's by layer though their ids overlap", async () => {
+	const { rooms, layer } = await setup()
+	// The world around holds the same building 200 yd east, under the same id as the block's.
+	const around = new FakeLayer()
+	around.place(ID, TYPE, 300, 0, 50)
+	const eye = new THREE.Vector3(295, 2, 50)
+	rooms.update(layer, eye, noGround, around)
+	await new Promise((r) => setTimeout(r, 0))
+	rooms.update(layer, eye, noGround, around)
+	assert.equal(rooms.current?.layer, around, "in the streamed building's room A")
+	assert.equal(groupOf(rooms), 0)
+	assert.ok(rooms.floorAt(layer, eye) > -Infinity, 'its floor holds the camera')
+	// From inside it, the block's building of the same id is flooded from outside, and the camera's own is not.
+	const cam = camera(eye, new THREE.Vector3(100, 2, 50))
+	const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
+	const outside = rooms.outside(layer, frustum, eye, ROOM_MAX_GATED - 1)
+	assert.deepEqual(
+		outside.map((w) => w.origin.x),
+		[100],
+		"the block's building, not the one the camera is in",
+	)
+	// Back in the block's building: the block's layer's room.
+	rooms.update(layer, new THREE.Vector3(95, 2, 50), noGround, around)
+	assert.equal(rooms.current?.layer, layer)
+	// The world around hidden with the Objects layer (View › Layers) has no rooms; without one, none either.
+	around.group.visible = false
+	rooms.update(layer, eye, noGround, around)
+	assert.equal(rooms.current, null)
+	around.group.visible = true
+	rooms.update(layer, eye, noGround, null)
+	assert.equal(rooms.current, null, 'let go of with the preference')
 })

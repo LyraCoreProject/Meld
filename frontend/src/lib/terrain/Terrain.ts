@@ -1,11 +1,12 @@
 import * as THREE from 'three'
-import { fbm } from '../engine/noise'
-import { snowLine as snowLineOf, type CoastShape, type PresetId, type ShapeOptions } from './presets'
+import { autoPaintRoles } from './autoPaint'
+import { type CoastShape, type PresetId, type ShapeOptions } from './presets'
+import { SAND_BAND } from './beach'
 import { generateHeights, imageGroundHeights, type ImageGround } from './generate'
 import { createTerrainMaterial } from './TerrainMaterial'
 import { LAYER_COUNT } from './layers'
 import { PaletteArray } from './paletteArray'
-import { CHUNK_CELLS, NO_TEXTURE, SLOTS, SPLAT_PER_CELL, chunksPerSide, packRoles } from './chunkPaint'
+import { CHUNK_CELLS, NO_TEXTURE, SLOTS, SPLAT_PER_CELL, chunksPerSide } from './chunkPaint'
 import { rayMarchGround } from './rayMarch'
 import { heightAt as heightField } from './heightField'
 import { holeTriangle, triangleIsHole, writeCellIndex } from './holes'
@@ -61,6 +62,11 @@ export class Terrain {
 	 * tool, and kept in the map file.
 	 */
 	readonly noEffect: Uint8Array
+	/**
+	 * One byte per cell: the biome the Biome Brush painted it with (#958, terrain/biomeMap.ts), 0 for
+	 * none, else 1 plus its index in the map's biomes (`editor.mapBiomes`). Kept in the map file.
+	 */
+	readonly biomeMap: Uint8Array
 	/** One AreaTable.dbc ID per paint chunk (an MCNK), 0 for none, which the chunk's header names. */
 	readonly areaIds: Uint32Array
 	/** One byte of flags per paint chunk: CHUNK_IMPASSABLE (chunkFlags.ts) where players can't walk it. */
@@ -76,11 +82,14 @@ export class Terrain {
 	private chunkDataTex: THREE.DataTexture | null = null
 	private chunkDataSrc: THREE.DataTexture | null = null
 	/**
-	 * A texel per cell, made on first use, shared so the shader spends one sampler on both (#394): red
-	 * is `noEffect` for the Map data overlay, green the selected area's shape (`setAreaShape`).
+	 * A texel per cell, made on first use, shared so the shader spends one sampler on all (#394): red
+	 * is `noEffect` for the Map data overlay, green the selected area's shape (`setAreaShape`), blue and
+	 * alpha the ground overlay's level and density bytes (`spawnCellBytes`, #950).
 	 */
 	private cellTex: THREE.DataTexture | null = null
 	private cellSrc: THREE.DataTexture | null = null
+	/** The cells of the ground overlay (#950) changed since its last upload. */
+	private spawnCellDirty = new DirtyRegion()
 	/** The shape last written into `cellTex`'s green, so an unchanged one isn't copied again. */
 	private areaCells: Uint8Array | null = null
 	/** What changed in the chunk data since the overlay's last upload: chunks, and cells. */
@@ -142,8 +151,11 @@ export class Terrain {
 	readonly material: THREE.ShaderMaterial
 	readonly group = new THREE.Group()
 
-	/** Incremented whenever heights reach the GPU (lets other views resync). */
-	heightsVersion = 0
+	/**
+	 * Bumped when edited heights reach the GPU (`update`), for views that read the uploaded heights or
+	 * must agree with what is drawn. `heightEditVersion` is bumped earlier, at each edit.
+	 */
+	heightUploadVersion = 0
 	private chunks: THREE.Mesh[] = []
 	private chunksPerSide: number
 	private dirty = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
@@ -163,6 +175,7 @@ export class Terrain {
 		this.heights = new Float32Array(this.verts * this.verts)
 		this.holes = new Uint8Array(size * size)
 		this.noEffect = new Uint8Array(size * size)
+		this.biomeMap = new Uint8Array(size * size)
 		this.shadowSide = size * SHADOW_PER_CELL
 		this.areaIds = new Uint32Array(this.paintChunksPerSide * this.paintChunksPerSide)
 		this.chunkFlags = new Uint8Array(this.paintChunksPerSide * this.paintChunksPerSide)
@@ -306,12 +319,41 @@ export class Terrain {
 	 */
 	touchHoles(r?: { x0: number; z0: number; x1: number; z1: number } | null) {
 		this.holesVersion++
-		if (r) this.growGroundChange(r.x0, r.z0, r.x1 + 1, r.z1 + 1)
-		else this.growGroundChange(0, 0, this.size, this.size)
+		const s = this.sessionHoles
+		if (r) {
+			this.growGroundChange(r.x0, r.z0, r.x1 + 1, r.z1 + 1)
+			s.x0 = Math.min(s.x0, r.x0)
+			s.z0 = Math.min(s.z0, r.z0)
+			s.x1 = Math.max(s.x1, r.x1)
+			s.z1 = Math.max(s.z1, r.z1)
+		} else {
+			this.growGroundChange(0, 0, this.size, this.size)
+			s.x0 = s.z0 = 0
+			s.x1 = s.z1 = this.size - 1
+		}
 	}
 
-	/** Bumped whenever heights or paint change, for layers that rebuild from them (the ground effects). */
-	heightVersion = 0
+	/** The cell rect (inclusive) touched (`touchHoles`) since a shared session last took it (`takeSessionHoles`, lib/session/holes.ts, #1016). Empty when x0 > x1. */
+	private sessionHoles = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+
+	/** Copies into `out` the cell rect whose holes were touched since the last call and starts a new one; false when none were. */
+	takeSessionHoles(out: { x0: number; z0: number; x1: number; z1: number }): boolean {
+		const g = this.sessionHoles
+		const any = g.x0 <= g.x1 && g.z0 <= g.z1
+		out.x0 = g.x0
+		out.z0 = g.z0
+		out.x1 = g.x1
+		out.z1 = g.z1
+		g.x0 = g.z0 = Infinity
+		g.x1 = g.z1 = -Infinity
+		return any
+	}
+
+	/**
+	 * Bumped at every height edit (`markDirty`), before the frame uploads it, for layers that rebuild from
+	 * the CPU heights (the ground effects, the walkable-ground view). `heightUploadVersion` follows the upload.
+	 */
+	heightEditVersion = 0
 	paintVersion = 0
 
 	/**
@@ -341,10 +383,35 @@ export class Terrain {
 		return any
 	}
 
+	/**
+	 * The vertex rect (inclusive) marked changed (`markDirty`) since a shared session last took it
+	 * (`takeSessionChange`, lib/session/heights.ts, #1001): kept apart from `groundChange`, which the
+	 * walkable-ground view takes on its own schedule. Empty when x0 > x1.
+	 */
+	private sessionChange = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+
+	/** Copies into `out` the vertex rect marked changed since the last call and starts a new one; false when nothing was. */
+	takeSessionChange(out: { x0: number; z0: number; x1: number; z1: number }): boolean {
+		const g = this.sessionChange
+		const any = g.x0 <= g.x1 && g.z0 <= g.z1
+		out.x0 = g.x0
+		out.z0 = g.z0
+		out.x1 = g.x1
+		out.z1 = g.z1
+		g.x0 = g.z0 = Infinity
+		g.x1 = g.z1 = -Infinity
+		return any
+	}
+
 	/** Mark a vertex-space rect (inclusive) as changed. */
 	markDirty(x0: number, z0: number, x1: number, z1: number) {
-		this.heightVersion++
+		this.heightEditVersion++
 		this.growGroundChange(x0, z0, x1, z1)
+		const s = this.sessionChange
+		s.x0 = Math.min(s.x0, x0)
+		s.z0 = Math.min(s.z0, z0)
+		s.x1 = Math.max(s.x1, x1)
+		s.z1 = Math.max(s.z1, z1)
 		const d = this.dirty
 		d.x0 = Math.min(d.x0, x0 - 1)
 		d.z0 = Math.min(d.z0, z0 - 1)
@@ -364,6 +431,24 @@ export class Terrain {
 	markSplatDirty(rect?: DirtyRect | null) {
 		this.paintVersion++
 		this.splatDirty.mark(rect)
+		this.sessionPaint.mark(rect)
+	}
+
+	/** The texels marked by `markSplatDirty` since a shared session last took them (`takeSessionPaint`, lib/session/paint.ts, #1002). */
+	private sessionPaint = new DirtyRegion()
+
+	/** Copies into `out` the texel rect marked since the last call and starts again: true for a rect, null for all of the map, false for nothing. */
+	takeSessionPaint(out: DirtyRect): boolean | null {
+		const r = this.sessionPaint
+		if (!r.dirty) return false
+		const rect = r.rect
+		r.clear()
+		if (!rect) return null
+		out.x0 = rect.x0
+		out.z0 = rect.z0
+		out.x1 = rect.x1
+		out.z1 = rect.z1
+		return true
 	}
 
 	/** The mask changed, in the inclusive texel `rect` or (without one) anywhere. */
@@ -415,7 +500,7 @@ export class Terrain {
 			if (this.heightTex) this.heightTexDirty.mark({ x0: d.x0, z0: d.z0, x1: d.x1, z1: d.z1 })
 			d.x0 = d.z0 = Infinity
 			d.x1 = d.z1 = -Infinity
-			this.heightsVersion++
+			this.heightUploadVersion++
 		}
 		if (this.heightTexDirty.dirty) {
 			this.uploadRegion(renderer, this.heightTexDirty, this.heightSrc!, this.heightTex!, this.verts)
@@ -453,9 +538,13 @@ export class Terrain {
 			const z0 = r ? Math.max(0, r.z0) : 0
 			const x1 = r ? Math.min(n - 1, r.x1) : n - 1
 			const z1 = r ? Math.min(n - 1, r.z1) : n - 1
-			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cells[(z * n + x) * 2] = ne[z * n + x]
-			this.uploadRegion(renderer, this.cellDataDirty, this.cellSrc!, tex, n)
+			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cells[(z * n + x) * 4] = ne[z * n + x]
+			this.spawnCellDirty.mark(r)
 			this.cellDataDirty.clear()
+		}
+		if (this.spawnCellDirty.dirty) {
+			this.uploadRegion(renderer, this.spawnCellDirty, this.cellSrc!, this.cellTexture(), this.size)
+			this.spawnCellDirty.clear()
 		}
 		if (this.splatDirty.dirty) {
 			this.uploadRegion(renderer, this.splatDirty, this.weightSrc, this.weightTex)
@@ -472,6 +561,10 @@ export class Terrain {
 	 */
 	touchChunkData(rect?: DirtyRect | null, cells = false) {
 		this.chunkDataVersion++
+		if (!rect) {
+			growRect(this.sessionChunks, 0, 0, this.paintChunksPerSide - 1, this.paintChunksPerSide - 1)
+			growRect(this.sessionCells, 0, 0, this.size - 1, this.size - 1)
+		} else growRect(cells ? this.sessionCells : this.sessionChunks, rect.x0, rect.z0, rect.x1, rect.z1)
 		// Before the overlay is first shown there is nothing to redraw: making it draws all of it.
 		if (!this.chunkDataTex) return
 		if (!rect) {
@@ -479,6 +572,22 @@ export class Terrain {
 			this.cellDataDirty.mark()
 		} else if (cells) this.cellDataDirty.mark(rect)
 		else this.chunkDataDirty.mark(rect)
+	}
+
+	/** Marks an inclusive rect of cells of the biome map (`biomeMap`) as edited, for a shared session to send (#1036); nothing draws it. */
+	touchBiomeMap(rect: DirtyRect) {
+		growRect(this.sessionCells, rect.x0, rect.z0, rect.x1, rect.z1)
+	}
+
+	/** The paint chunk rect and the cell rect (inclusive) touched (`touchChunkData`, `touchBiomeMap`) since a shared session last took them (`takeSessionChunkData`, lib/session/chunkData.ts, #1018). Empty when x0 > x1. */
+	private sessionChunks = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+	private sessionCells = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+
+	/** Copies into `chunks` and `cells` the rects whose chunk data was touched since the last call and starts new ones; false when none was. */
+	takeSessionChunkData(chunks: DirtyRect, cells: DirtyRect): boolean {
+		const a = takeRect(this.sessionChunks, chunks)
+		const b = takeRect(this.sessionCells, cells)
+		return a || b
 	}
 
 	/**
@@ -513,12 +622,12 @@ export class Terrain {
 	/** `cellTex`, made the first time the overlay or a shaped area needs it. */
 	private cellTexture(): THREE.DataTexture {
 		if (!this.cellTex) {
-			const t = new THREE.DataTexture(new Uint8Array(this.size * this.size * 2), this.size, this.size, THREE.RGFormat, THREE.UnsignedByteType)
+			const t = new THREE.DataTexture(new Uint8Array(this.size * this.size * 4), this.size, this.size, THREE.RGBAFormat, THREE.UnsignedByteType)
 			t.magFilter = t.minFilter = THREE.NearestFilter
 			t.generateMipmaps = false
 			t.needsUpdate = true
 			this.cellTex = t
-			this.cellSrc = new THREE.DataTexture(t.image.data, this.size, this.size, THREE.RGFormat, THREE.UnsignedByteType)
+			this.cellSrc = new THREE.DataTexture(t.image.data, this.size, this.size, THREE.RGBAFormat, THREE.UnsignedByteType)
 			this.material.uniforms.cellTex.value = t
 		}
 		return this.cellTex
@@ -534,8 +643,32 @@ export class Terrain {
 		this.areaCells = cells
 		const tex = this.cellTexture()
 		const px = tex.image.data as Uint8Array
-		for (let i = 0; i < cells.length; i++) px[i * 2 + 1] = cells[i]
+		for (let i = 0; i < cells.length; i++) px[i * 4 + 1] = cells[i]
 		tex.needsUpdate = true
+	}
+
+	/**
+	 * The cell texture's bytes, four a cell, for the ground overlay (#950) to write its blue (the level)
+	 * and alpha (the density) into; `touchSpawnCells` then uploads the cells it wrote.
+	 */
+	spawnCellBytes(): Uint8Array {
+		return this.cellTexture().image.data as Uint8Array
+	}
+
+	/** Uploads the cells of `rect` (inclusive, in cells; all of them without one) at the next `update`. */
+	touchSpawnCells(rect?: DirtyRect | null) {
+		this.cellTexture()
+		this.spawnCellDirty.mark(rect)
+	}
+
+	/**
+	 * Shows the ground overlay (#950): 0 off, 1 the monsters' level (on the ramp from `lo` to `hi`, the
+	 * straying cells hatched), 2 the creatures' density. Cheap to call every frame.
+	 */
+	setSpawnOverlay(mode: number, lo: number, hi: number) {
+		const u = this.material.uniforms
+		u.spawnMode.value = mode
+		;(u.spawnLevels.value as THREE.Vector2).set(lo, hi)
 	}
 
 	/** The heights as a float texture, one texel a vertex, kept up to date by `update`. */
@@ -643,10 +776,11 @@ export class Terrain {
 
 	/**
 	 * Procedural starting terrain from a preset (see presets.ts and generate.ts), its coast following
-	 * `shape`'s tiles when given, shaped by `opts` (relief, roughness, erosion; none erodes by default).
+	 * `shape`'s tiles when given, shaped by `opts` (relief, roughness, erosion, beaches; none erodes by
+	 * default), with the sea at `sea` yards for its beaches.
 	 */
-	generate(kind: GenerateKind, seed: number, shape?: CoastShape | null, opts?: Partial<ShapeOptions>) {
-		generateHeights(this.heights, this.size, this.cellSize, kind, seed, shape, opts)
+	generate(kind: GenerateKind, seed: number, shape?: CoastShape | null, opts?: Partial<ShapeOptions>, sea = 0) {
+		generateHeights(this.heights, this.size, this.cellSize, kind, seed, shape, opts, sea)
 		this.markAllDirty()
 	}
 
@@ -657,39 +791,26 @@ export class Terrain {
 	}
 
 	/**
-	 * Paint sand/grass/rock/snow based on height and slope. Role r of the procedural layers is
-	 * palette entry roleTex[r]. Each paint chunk keeps the four roles that fit it best. `shores`, when
-	 * given, is the lake level near each vertex (`shoreLevels`, water/lakes.ts, #759; NaN away from
-	 * any): the lakes' shores take the sand as the sea's do.
+	 * Paints the ground by height and slope as the client's zones are painted (`autoPaintRoles`,
+	 * terrain/autoPaint.ts, #771). Role r of the procedural layers is palette entry roleTex[r]. `shores`,
+	 * when given, is the lake level near each vertex (`shoreLevels`, water/lakes.ts, #759; NaN away from
+	 * any): the lakes' shores take the sand as the sea's do. `sand` is how many yards over the sea the
+	 * sand goes (`sandBand`, terrain/beach.ts): higher on a new world with beaches, to cover them (#766).
+	 * `seed` places the base's variation patches (the world's seed on a new world).
 	 */
-	autoPaint(waterLevel: number, waterEnabled: boolean, roleTex: number[] = [0, 1, 2, 3, 4, 5, 6, 7], shores?: Float32Array | null) {
-		const R = this.splatRes
-		const roles = LAYER_COUNT
-		const w = new Float32Array(roles)
-		let maxH = -Infinity
-		for (let i = 0; i < this.heights.length; i++) maxH = Math.max(maxH, this.heights[i])
-		const snowLine = snowLineOf(waterLevel, maxH)
-		const packed = packRoles(this.paintChunksPerSide, R, roles, (i, j, out) => {
-			const x = ((i + 0.5) / R) * this.worldSize
-			const z = ((j + 0.5) / R) * this.worldSize
-			const y = this.heightAt(x, z)
-			const e = 0.6
-			const slope = Math.hypot(this.heightAt(x + e, z) - this.heightAt(x - e, z), this.heightAt(x, z + e) - this.heightAt(x, z - e)) / (2 * e)
-			w.fill(0)
-			const n = fbm(x * 0.03, z * 0.03, 3, 99)
-			w[n > 0.55 ? 1 : 0] = 1
-			if (n > 0.62) w[2] = 0.4
-			if (waterEnabled && y < waterLevel + 1.2) {
-				const t = THREE.MathUtils.clamp((waterLevel + 1.2 - y) / 1.2, 0, 1)
-				w[4] += t * 3
-			}
-			if (shores) {
-				const lake = shores[Math.round(z / this.cellSize) * this.verts + Math.round(x / this.cellSize)]
-				if (y < lake + 1.2) w[4] += THREE.MathUtils.clamp((lake + 1.2 - y) / 1.2, 0, 1) * 3
-			}
-			if (y > snowLine) w[5] += THREE.MathUtils.clamp((y - snowLine) / 6, 0, 1) * 4
-			if (slope > 0.7) w[3] += THREE.MathUtils.clamp((slope - 0.7) * 3, 0, 4)
-			for (let k = 0; k < roles; k++) out[k] = w[k] * 255
+	autoPaint(waterLevel: number, waterEnabled: boolean, roleTex: number[] = [0, 1, 2, 3, 4, 5, 6, 7], shores?: Float32Array | null, sand = SAND_BAND, seed = 0) {
+		const packed = autoPaintRoles({
+			heights: this.heights,
+			size: this.size,
+			cellSize: this.cellSize,
+			res: this.splatRes,
+			side: this.paintChunksPerSide,
+			roles: LAYER_COUNT,
+			waterLevel,
+			waterEnabled,
+			shores,
+			sand,
+			seed,
 		})
 		this.weights.set(packed.weights)
 		for (let k = 0; k < packed.chunkSlots.length; k++) {
@@ -748,14 +869,24 @@ export class Terrain {
 		this.shadowUploaded = false
 	}
 
-	/** Uploads the shadow texel rows z0 to z1 (inclusive) after they were written. */
-	touchShadow(z0: number, z1: number) {
+	/** Uploads the shadow texels of a rect (inclusive) after they were written: their rows, and the rect for a shared session (`takeSessionShadow`). */
+	touchShadow(r: DirtyRect) {
+		growRect(this.sessionShadow, r.x0, r.z0, r.x1, r.z1)
 		const t = this.bakedTex
 		if (!t) return
+		const { z0, z1 } = r
 		const side = this.shadowSide
 		if (this.shadowUploaded) t.addUpdateRange(z0 * side, (z1 - z0 + 1) * side)
 		t.needsUpdate = true
 		this.shadowVersion++
+	}
+
+	/** The shadow texel rect (inclusive) touched (`touchShadow`) since a shared session last took it (`takeSessionShadow`, lib/session/shadows.ts, #1018). Empty when x0 > x1. */
+	private sessionShadow = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+
+	/** Copies into `out` the shadow texel rect touched since the last call and starts a new one; false when none was. */
+	takeSessionShadow(out: DirtyRect): boolean {
+		return takeRect(this.sessionShadow, out)
 	}
 
 	/**
@@ -800,4 +931,24 @@ export class Terrain {
 		this.cellTex?.dispose()
 		this.cellSrc?.dispose()
 	}
+}
+
+/** Grows the inclusive rect `g` (empty when x0 > x1) over (x0, z0)-(x1, z1). */
+function growRect(g: DirtyRect, x0: number, z0: number, x1: number, z1: number) {
+	g.x0 = Math.min(g.x0, x0)
+	g.z0 = Math.min(g.z0, z0)
+	g.x1 = Math.max(g.x1, x1)
+	g.z1 = Math.max(g.z1, z1)
+}
+
+/** Copies `g` into `out` and empties it; false when it was empty. */
+function takeRect(g: DirtyRect, out: DirtyRect): boolean {
+	const any = g.x0 <= g.x1 && g.z0 <= g.z1
+	out.x0 = g.x0
+	out.z0 = g.z0
+	out.x1 = g.x1
+	out.z1 = g.z1
+	g.x0 = g.z0 = Infinity
+	g.x1 = g.z1 = -Infinity
+	return any
 }

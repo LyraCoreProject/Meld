@@ -5,9 +5,8 @@ import (
 	"os"
 
 	"Meld/internal/mpq"
+	"Meld/internal/records"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // SearchItems lists up to 100 item templates whose name has text in it (or whose entry it is).
@@ -24,9 +23,11 @@ func (a *App) SearchItems(text string) ([]vmangos.ItemRef, error) {
 	return vmangos.SearchItems(server, text, 100)
 }
 
-// SearchItemsSorted is SearchItems ordered by sort ("name", "entry", "quality", "itemLevel" or
-// "requiredLevel"), descending when desc, for the Item Editor's sortable list.
-func (a *App) SearchItemsSorted(text, sort string, desc bool) ([]vmangos.ItemRef, error) {
+// SearchItemsSorted is SearchItems ordered by sort ("name", "entry", "quality", "itemLevel",
+// "requiredLevel" or "dps"), descending when desc, and narrowed to the items introduced in content
+// patch (-1 for any; with a patch, an empty text lists them all), for the Item Editor's list. A
+// LyraCore realm's items have no content patch, so its search ignores patch.
+func (a *App) SearchItemsSorted(text, sort string, desc bool, patch int) ([]vmangos.ItemRef, error) {
 	if realm, err := a.lyraRealm(); err != nil {
 		return nil, err
 	} else if realm != nil {
@@ -36,7 +37,20 @@ func (a *App) SearchItemsSorted(text, sort string, desc bool) ([]vmangos.ItemRef
 	if err != nil {
 		return nil, err
 	}
-	return vmangos.SearchItemsSorted(server, text, sort, desc, 100)
+	return vmangos.SearchItemsSorted(server, text, sort, desc, patch, 100)
+}
+
+// ItemPatches lists the content patches that introduced items, for the Item Editor's patch filter:
+// none for a LyraCore realm, whose items have no content patch.
+func (a *App) ItemPatches() ([]int, error) {
+	if realm, err := a.lyraRealm(); err != nil || realm != nil {
+		return nil, err
+	}
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return nil, err
+	}
+	return vmangos.ItemPatches(server)
 }
 
 // ReadItem reads an item template's row, every column by name, for the Shop tab's tooltips.
@@ -106,12 +120,7 @@ func (a *App) SaveItem(entry, patch int, values map[string]string) (TemplateSave
 	if err != nil {
 		return TemplateSaved{}, err
 	}
-	sql, err := vmangos.SaveItem(server, entry, patch, values)
-	if err == nil {
-		a.stale.AddItem(uint32(entry))
-		a.forgetStale()
-	}
-	return templateSaved(sql, err)
+	return templateSaved(records.SaveItem(a.recordHost(server, ""), entry, patch, values))
 }
 
 // CreateItem adds an item named name, a copy of item base (or a plain junk item for 0), and returns
@@ -129,7 +138,38 @@ func (a *App) CreateItem(base int, name string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return vmangos.CreateItem(server, base, name)
+	return records.CreateItem(a.recordHost(server, ""), base, name)
+}
+
+// PlanItemDelete lists what deleting item entry removes and leaves dangling, changing nothing.
+func (a *App) PlanItemDelete(entry int) (vmangos.ItemDeletePlan, error) {
+	if a.LyraCore().URL != "" {
+		return vmangos.ItemDeletePlan{}, errors.New("deleting an item is not supported on a LyraCore realm; its Operator reducers have no item delete")
+	}
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return vmangos.ItemDeletePlan{}, err
+	}
+	return vmangos.PlanItemDelete(server, entry)
+}
+
+// DeleteItem removes item template entry and the shop and loot rows that name it, clears the quest
+// columns that name it, and returns the SQL.
+func (a *App) DeleteItem(entry int) (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errors.New("deleting an item is not supported on a LyraCore realm; its Operator reducers have no item delete")
+	}
+	server, _, err := a.serverForWrite()
+	if err != nil {
+		return "", err
+	}
+	sql, err := vmangos.DeleteItem(server, entry)
+	if err == nil {
+		a.stale.AddItem(uint32(entry))
+		a.forgetStale()
+		a.reloadWorld("DeleteItem")
+	}
+	return sql, err
 }
 
 // ListItemKinds lists the kinds of item (class, subclass, inventory type) the world database has, for
@@ -162,7 +202,7 @@ func (a *App) CreateItemOfKind(class, subclass, invType int, name string) (int, 
 	if err != nil {
 		return 0, err
 	}
-	return vmangos.CreateItemOfKind(server, vmangos.ItemKind{Class: class, Subclass: subclass, InvType: invType}, name)
+	return records.CreateItemOfKind(a.recordHost(server, ""), vmangos.ItemKind{Class: class, Subclass: subclass, InvType: invType}, name)
 }
 
 // ItemModelLook is an item display on a character of race and sex (0 male, 1 female) as an item of
@@ -239,7 +279,7 @@ func (a *App) EquipBonuses() ([]vmangos.EquipBonusKind, error) {
 	return vmangos.EquipBonuses(server, dataDir)
 }
 
-var sqlFilters = []runtime.FileFilter{{DisplayName: "SQL script (*.sql)", Pattern: "*.sql"}}
+var sqlFilters = []fileFilter{{DisplayName: "SQL script (*.sql)", Pattern: "*.sql"}}
 
 // ExportItems asks where to save an SQL script of items and writes their item_template rows there.
 // Returns the path, or "" if cancelled.
@@ -255,7 +295,7 @@ func (a *App) ExportItems(entries []int, suggested string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{Title: "Export Items", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	path, err := a.saveFile(dialogOptions{Title: "Export Items", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -264,7 +304,7 @@ func (a *App) ExportItems(entries []int, suggested string) (string, error) {
 
 // OpenItemsDialog asks for an SQL script of items to import. Returns "" if cancelled.
 func (a *App) OpenItemsDialog() (string, error) {
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Import Items", Filters: sqlFilters})
+	return a.openFile(dialogOptions{Title: "Import Items", Filters: sqlFilters})
 }
 
 // PlanItemImport says what importing the items of the SQL script at path would write.
@@ -297,12 +337,5 @@ func (a *App) ImportItems(path string) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := vmangos.ImportItems(server, string(b))
-	if err == nil {
-		for _, e := range entries {
-			a.stale.AddItem(uint32(e))
-		}
-		a.forgetStale()
-	}
-	return entries, err
+	return records.ImportItems(a.recordHost(server, ""), string(b))
 }

@@ -1,12 +1,14 @@
 // Run with: bun test tests/groundEffects.test.ts
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { isNear } from './support/near.ts'
 import {
 	BlizzardRandomizer,
 	cellPredominant,
 	cellTexture,
 	chunkSeed,
 	chunkNoEffect,
+	chosenEffect,
 	coverCells,
 	effectAt,
 	effectFor,
@@ -58,7 +60,7 @@ test('the cell grows the slot that weighs most over its texels', () => {
 	assert.equal(cellTexture(w, slots, res, 2, 5, 5), NO_TEXTURE)
 })
 
-test("the View menu's densities are the client's Ground Clutter stops", () => {
+test("the Graphics menu's densities are the client's Ground Clutter stops", () => {
 	assert.equal(frillDensity('sparse'), 16)
 	assert.equal(frillDensity('normal'), 32)
 	assert.equal(frillDensity('full'), 48)
@@ -92,7 +94,6 @@ test('a building bares the cells under its turned box, and the chunk bits pack p
 
 // The vectors below are Benilla's own BlizzardRandomizer and scatter loop (ground_effects.rs), built
 // with rustc and run for chunk seed (33 << 16) | 47.
-const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
 
 test("the randomizer gives the client's stream", () => {
 	const r = new BlizzardRandomizer(chunkSeed(47, 33))
@@ -101,7 +102,7 @@ test("the randomizer gives the client's stream", () => {
 		[462909168, 669678877, 618994953, 2678731783, 1483417433, 513740583],
 	)
 	const units = [-0.62321985, -0.15041244, 0.89484084, -0.21164262, 0.66742706, 0.91216016]
-	for (const u of units) assert.ok(near(r.signedUnit(), u))
+	for (const u of units) assert.ok(isNear(r.signedUnit(), u))
 	r.reset(0)
 	assert.deepEqual([r.shuffle(), r.shuffle(), r.shuffle()], [381586089, 3124349024, 2984236384])
 })
@@ -123,12 +124,12 @@ test('a chunk scatters as the client does: cells with repeats, slots by turn, no
 		const t = out[i]
 		assert.equal(t.cell, cell)
 		assert.equal(effect.doodads[t.doodad], model)
-		assert.ok(near(t.u, u) && near(t.v, v) && near(t.scale, scale) && Math.abs(t.rotY - rotY) < 1e-5, `tuft ${i}`)
+		assert.ok(isNear(t.u, u) && isNear(t.v, v) && isNear(t.scale, scale) && Math.abs(t.rotY - rotY) < 1e-5, `tuft ${i}`)
 	})
 	const last = out[n - 1]
 	assert.equal(last.cell, 4 * 8 + 3)
 	assert.equal(effect.doodads[last.doodad], 'A')
-	assert.ok(near(last.u, 0.8509138) && near(last.v, 0.60398227))
+	assert.ok(isNear(last.u, 0.8509138) && isNear(last.v, 0.60398227))
 	// The same chunk always grows the same tufts; another chunk others.
 	const again: Tuft[] = []
 	scatterChunk(new BlizzardRandomizer(), chunkSeed(47, 33), 16, cells, again)
@@ -156,6 +157,21 @@ test("a tile's choice comes before its zone's, a zone's before the map's, and th
 	assert.equal(effectAt(grass, { [grass]: 6 }, scoped, 40, 0, 0, tables), 6)
 	assert.equal(hasScopedEffects(noScopedEffects()), false)
 	assert.equal(hasScopedEffects(scoped), true)
+})
+
+test('a client chunk keeps its own effect for a texture unless the map chooses one (#1033)', () => {
+	const grass = 'Tileset\\Grass.blp'
+	const tables = { effects: {}, textures: { [grass.toLowerCase()]: 5 } }
+	const scoped = { zones: { '12': { [grass]: 7 } }, tiles: {} }
+	const chunkOwn = { [grass.toLowerCase()]: 3 }
+	assert.equal(effectAt(grass, {}, noScopedEffects(), 12, 0, 0, tables, chunkOwn), 3)
+	assert.equal(effectAt(grass, {}, noScopedEffects(), 12, 0, 0, tables, { [grass.toLowerCase()]: 0 }), 0)
+	assert.equal(effectAt(grass, {}, noScopedEffects(), 12, 0, 0, tables, {}), 5)
+	assert.equal(effectAt(grass, { [grass]: 6 }, noScopedEffects(), 12, 0, 0, tables, chunkOwn), 6)
+	assert.equal(effectAt(grass, {}, scoped, 12, 0, 0, tables, chunkOwn), 7)
+	assert.equal(chosenEffect(grass, {}, noScopedEffects(), 12, 0, 0), undefined)
+	assert.equal(chosenEffect(grass, { [grass]: 0 }, noScopedEffects(), 12, 0, 0), 0)
+	assert.equal(chosenEffect('#ff0000', {}, noScopedEffects(), 12, 0, 0), 0)
 })
 
 test("tufts fade on view depth as the client's do (Benilla clutter.rs landmarks)", () => {

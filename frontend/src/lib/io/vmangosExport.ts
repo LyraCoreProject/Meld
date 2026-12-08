@@ -3,7 +3,7 @@ import { liquidsToAdt, type AdtLiquid, type LiquidMap } from '../water/liquids'
 import { chunkNoEffect } from '../world/groundEffects'
 import { CHUNK_IMPASSABLE } from '../terrain/chunkFlags'
 import { SHADOW_PER_CELL, chunkShadowBits } from '../terrain/bakedShadows'
-import { floatsToBase64 } from './base64'
+import { bytesToBase64, floatsToBase64 } from './base64'
 import { TILE_CELLS, TILE_CHUNKS, TILE_VERTS } from '../wow/format'
 
 /** A palette entry that's a colour rather than a texture. */
@@ -55,6 +55,11 @@ export interface ExportInput {
 	 * zone or tile; optional, `effects` otherwise.
 	 */
 	effectAt?: (tex: number, gx: number, gz: number) => number
+	/**
+	 * Whether a palette texture's effect in paint chunk (gx, gz) is only its usual one, with no choice of
+	 * the map's, so a region's compile keeps the effect the client's chunk has for it (#1033); optional.
+	 */
+	ownEffect?: (tex: number, gx: number, gz: number) => boolean
 	/** One byte per cell, set where no ground effect doodads grow (under buildings); optional. */
 	noEffect?: Uint8Array
 	/**
@@ -91,6 +96,8 @@ export interface PaintOut {
 	Weights: string
 	/** The ground effect per texture, in the same order (0 for none, which keeps the tile's own). */
 	Effects: number[]
+	/** Per texture, whether its effect is only its usual one, which a client chunk that has the texture keeps its own over; only when any is. */
+	OwnEffects?: boolean[]
 	/** The look flags per texture, in the same order (-1 keeps the tile's own); only when the map sets one. */
 	Flags?: number[]
 	/** The no-doodad bits, one per cell row with a bit per cell, where any is set (added to the tile's own). */
@@ -235,7 +242,11 @@ export function mapToTiles(input: ExportInput, layout?: TileLayout): ExportOut {
 							used.forEach((k, j) => (weights[dst + j] = input.weights[src + k]))
 						}
 					}
-					const out: PaintOut = { Chunk: cy * CHUNKS_PER_TILE + cx, Textures: names, Weights: toBase64(weights), Effects: effects }
+					const out: PaintOut = { Chunk: cy * CHUNKS_PER_TILE + cx, Textures: names, Weights: bytesToBase64(weights), Effects: effects }
+					if (input.ownEffect) {
+						const keep = used.map((k) => input.ownEffect!(input.chunkSlots[chunk * SLOTS + k], gx, gz))
+						if (keep.some(Boolean)) out.OwnEffects = keep
+					}
 					const flags = used.map((k) => input.looks?.[input.chunkSlots[chunk * SLOTS + k]] ?? -1)
 					if (flags.some((f) => f >= 0)) out.Flags = flags
 					const noEffect = input.noEffect ? chunkNoEffect(input.noEffect, input.size, gx, gz) : null
@@ -274,7 +285,7 @@ export function mapToTiles(input: ExportInput, layout?: TileLayout): ExportOut {
 								}
 							} else header.holes = holes ?? new Array<number>(CHUNK_CELLS).fill(0)
 						}
-						if (input.shadows) header.shadow = toBase64(chunkShadowBits(input.shadows, input.size * SHADOW_PER_CELL, gx, gz))
+						if (input.shadows) header.shadow = bytesToBase64(chunkShadowBits(input.shadows, input.size * SHADOW_PER_CELL, gx, gz))
 						tile.Headers.push(header)
 					}
 				}
@@ -283,13 +294,4 @@ export function mapToTiles(input: ExportInput, layout?: TileLayout): ExportOut {
 		}
 	}
 	return { tiles, colorChunks, outside }
-}
-
-/** Base64 of bytes, in chunks, so large weight arrays don't overflow the call stack. */
-export function toBase64(bytes: Uint8Array): string {
-	let s = ''
-	for (let i = 0; i < bytes.length; i += 0x8000) {
-		s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-	}
-	return btoa(s)
 }

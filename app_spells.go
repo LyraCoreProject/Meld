@@ -5,9 +5,8 @@ import (
 	"os"
 
 	"Meld/internal/mpq"
+	"Meld/internal/records"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // SpellTexts gives the description of each spell, its $ tokens filled in, for the Shop tab's tooltips.
@@ -115,14 +114,8 @@ func (a *App) SaveSpell(entry, build int, values map[string]string, icon string,
 	if err != nil {
 		return SpellSaved{}, err
 	}
-	if err := vmangos.SaveSpellSQL(server, plan.SQL); err != nil {
+	if _, err := records.SaveSpell(a.recordHost(server, dataDir), plan); err != nil {
 		return SpellSaved{}, err
-	}
-	a.reloadSpells(server)
-	err = a.saveClientFiles(dataDir, plan.Files)
-	vmangos.ForgetSpells()
-	if err != nil {
-		return SpellSaved{}, fmt.Errorf("the spell is saved in the world database, but writing it into the client's patch failed (Save again to retry): %w", err)
 	}
 	return SpellSaved{SQL: plan.SQL, IconAdded: plan.IconAdded, Visual: plan.Visual, VisualAdded: plan.VisualAdded}, nil
 }
@@ -154,16 +147,8 @@ func (a *App) CreateSpell(base int, starter, name string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := vmangos.SaveSpellSQL(server, plan.SQL); err != nil {
-		return 0, err
-	}
-	a.reloadSpells(server)
-	err = a.saveClientFiles(dataDir, []mpq.File{plan.File})
-	vmangos.ForgetSpells()
-	if err != nil {
-		return plan.Entry, fmt.Errorf("spell %d is made in the world database, but writing it into the client's patch failed (Save it to retry): %w", plan.Entry, err)
-	}
-	return plan.Entry, nil
+	entry, _, err := records.CreateSpell(a.recordHost(server, dataDir), plan)
+	return entry, err
 }
 
 // Returns the chosen file path, or an empty path after cancellation.
@@ -181,7 +166,7 @@ func (a *App) ExportSpells(entries []int, suggested string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{Title: "Export Spells", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	path, err := a.saveFile(dialogOptions{Title: "Export Spells", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -190,7 +175,7 @@ func (a *App) ExportSpells(entries []int, suggested string) (string, error) {
 
 // OpenSpellsDialog asks for an SQL script of spells to import. Returns "" if cancelled.
 func (a *App) OpenSpellsDialog() (string, error) {
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Import Spells", Filters: sqlFilters})
+	return a.openFile(dialogOptions{Title: "Import Spells", Filters: sqlFilters})
 }
 
 func (a *App) PlanSpellImport(path string) (vmangos.SpellImport, error) {
@@ -229,7 +214,7 @@ func (a *App) ImportSpells(path string) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.reloadSpells(server)
+	a.reloadWorld("ImportSpells")
 	files, err := vmangos.SpellClientFiles(server, dataDir, entries)
 	if err == nil {
 		err = a.saveClientFiles(dataDir, append(looks, files...))
@@ -317,5 +302,9 @@ func (a *App) SaveCreatureSpells(entry int, spells []vmangos.CreatureSpell) (vma
 	if err != nil {
 		return vmangos.CreatureSpellsSaved{}, err
 	}
-	return vmangos.SaveCreatureSpells(server, entry, spells)
+	res, err := vmangos.SaveCreatureSpells(server, entry, spells)
+	if err == nil {
+		a.reloadWorld("SaveCreatureSpells", entry)
+	}
+	return res, err
 }

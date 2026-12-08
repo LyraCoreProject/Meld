@@ -33,7 +33,7 @@ const DefaultDatabase = "lyracore"
 // Open makes a Realm of the settings. It does not reach the server.
 func Open(s Settings) (*Realm, error) {
 	if strings.TrimSpace(s.URL) == "" {
-		return nil, errors.New("no LyraCore SpacetimeDB URL is set (Preferences › LyraCore Realm…)")
+		return nil, errors.New("no LyraCore SpacetimeDB URL is set (Edit › Preferences › Folders › LyraCore Realm…)")
 	}
 	db := strings.TrimSpace(s.Database)
 	if db == "" {

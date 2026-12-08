@@ -1,6 +1,6 @@
 <script lang="ts" module>
-	import { ListDisplays, ListObjectDisplays } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { ListDisplays, ListObjectDisplays } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
 
 	export type DisplayKind = 'creature' | 'object'
 
@@ -31,7 +31,7 @@
 <script lang="ts">
 	import PaletteTile from './PaletteTile.svelte'
 	import VirtualGrid from './VirtualGrid.svelte'
-	import { gridCols, gridWindow, rowTop } from '../lib/ui/virtualGrid'
+	import { gridCols, gridTile, gridWindow, rowTop } from '../lib/ui/virtualGrid'
 	import { creatureTypeName, objectTypeName, spawnType } from '../lib/world/spawnInfo'
 
 	// A visual picker of creature displays, or (kind 'object', #230) of game object displays: rendered
@@ -47,8 +47,10 @@
 		onpick: (d: vmangos.DisplayEntry) => void
 		/** The display under the pointer, or null when it leaves the grid. */
 		onhover?: (d: vmangos.DisplayEntry | null) => void
+		/** Fills its parent's column, the grid taking the height left (#1024), instead of its own cap. */
+		fill?: boolean
 	}
-	let { kind = 'creature', selected, onpick, onhover }: Props = $props()
+	let { kind = 'creature', selected, onpick, onhover, fill = false }: Props = $props()
 	// The kind is fixed for a picker's life: each editor mounts its own.
 	// svelte-ignore state_referenced_locally
 	const objects = kind === 'object'
@@ -125,7 +127,7 @@
 	let scrollTop = $state(0)
 	let scroller: HTMLDivElement | undefined = $state()
 	const cols = $derived(gridCols(width, TILE, GAP, PAD - GAP))
-	const tile = $derived(Math.min(MAX_TILE, Math.max(TILE, Math.floor((width - PAD - (cols - 1) * GAP) / cols))))
+	const tile = $derived(gridTile(width, cols, GAP, PAD, TILE, MAX_TILE))
 	const rowH = $derived(tile + 22 + GAP)
 	const win = $derived(gridWindow(items.length, cols, rowH, scrollTop, height))
 	$effect(() => {
@@ -168,7 +170,7 @@
 		`Display ${d.id}: ${objects ? d.model : fileOf(d)}${d.skin ? ` (${d.skin})` : ''}${d.uses ? `\nUsed by ${d.names.join(', ')}${d.uses > d.names.length ? ` and ${d.uses - d.names.length} more` : ''}` : `\nNo ${what} uses it`}`
 </script>
 
-<div class="picker">
+<div class="picker" class:fill>
 	<input type="search" placeholder={objects ? 'Search: an object (Copper Vein), a model (chest, mine) or a display ID' : 'Search: a creature (Hogger), a model (wolf, kobold) or a display ID'} bind:value={query} />
 	<div class="row">
 		<select value={category} onchange={pickCategory} aria-label={objects ? 'Object type' : 'Creature type'}>
@@ -235,6 +237,10 @@
 		flex: 1;
 		min-width: 0;
 	}
+	.picker.fill {
+		flex: 1;
+		min-height: 240px;
+	}
 	.grid-wrap {
 		max-height: min(calc(58 * var(--vh)), 640px);
 		flex: none;
@@ -242,6 +248,11 @@
 		border: 1px solid var(--border);
 		border-radius: 4px;
 		padding: 6px;
+	}
+	.fill .grid-wrap {
+		flex: 1;
+		min-height: 0;
+		max-height: none;
 	}
 	.dim {
 		color: var(--text-dim);

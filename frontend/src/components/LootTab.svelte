@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { createSearch } from '../lib/ui/search.svelte'
 	import { idMenu, idOf } from '../lib/ui/copyId'
-	import { NextObjectLoot, ReadObjectLoot, SaveObjectLoot, SearchItems } from '../../wailsjs/go/main/App'
-	import { vmangos } from '../../wailsjs/go/models'
-	import { setStatus } from '../lib/state/editor.svelte'
+	import { NextObjectLoot, ReadObjectLoot, SaveObjectLoot, SearchItems } from '../lib/wails/App'
+	import { vmangos } from '../lib/wails/models'
+	import { setStatus, type ContextItem } from '../lib/state/editor.svelte'
+	import { characterItems, mailAction } from '../lib/io/gameCharacter'
 	import { RowList } from '../lib/ui/rowList.svelte'
-	import { engineRef } from '../lib/state/engineRef'
+	import { mapActions } from '../lib/toolwin/spawnFieldsHost.svelte'
 	import { spawnKey } from '../lib/world/SpawnLayer'
 	import { objectTypeName } from '../lib/world/spawnInfo'
 	import { QUALITY_VARS } from '../lib/wow/itemTooltip'
@@ -105,6 +107,11 @@
 		rows.rows.items = items.filter((i) => i.item !== item)
 	}
 
+	/** A loot row's right-click items (#962): mail the item to the Game Login character, one or the row's most. */
+	function mailItems(it: vmangos.LootItem): ContextItem[] {
+		return characterItems([mailAction(it.item, it.name), ...(it.maxCount > 1 ? [mailAction(it.item, it.name, it.maxCount)] : [])])
+	}
+
 	const int = (v: string, lo: number, hi: number) => {
 		const n = Math.round(Number(v))
 		return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo
@@ -126,35 +133,17 @@
 
 	// Adding: a search over item_template by name or entry.
 	let query = $state('')
-	let results = $state<vmangos.ItemRef[]>([])
-	let searching = $state(false)
-	let timer = 0
-	$effect(() => {
-		const q = query.trim()
-		clearTimeout(timer)
-		if (!q) {
-			results = []
-			return
-		}
-		timer = window.setTimeout(async () => {
-			searching = true
-			try {
-				const r = await SearchItems(q)
-				if (q === query.trim()) results = r ?? []
-			} catch (err) {
-				rows.error = String(err)
-			} finally {
-				searching = false
-			}
-		}, 250)
-	})
+	const search = createSearch((q: string) => SearchItems(q).then((r) => r ?? []), { empty: [] as vmangos.ItemRef[], onError: (err) => (rows.error = String(err)) })
+	const results = $derived(search.results)
+	const searching = $derived(search.searching)
+	$effect(() => search.set(query.trim() || null))
 
 	function add(r: vmangos.ItemRef) {
 		if (items.some((i) => i.item === r.entry)) {
 			setStatus(`${r.name} is already in the contents.`, 4000)
 			return
 		}
-		rows.rows.items = [...items, vmangos.LootItem.createFrom({ item: r.entry, name: r.name, quality: r.quality, displayId: r.displayId, chance: 100, group: 0, minCount: 1, maxCount: 1, condition: 0, patchMin: 0, patchMax: 10 })]
+		rows.rows.items = [...items, { item: r.entry, name: r.name, quality: r.quality, displayId: r.displayId, chance: 100, group: 0, minCount: 1, maxCount: 1, condition: 0, patchMin: 0, patchMax: 10 } as vmangos.LootItem]
 	}
 
 	// The item under the pointer, for its tooltip.
@@ -170,7 +159,8 @@
 	/** The spawn's respawn time, as one undo step, as the This spawn tab sets it. */
 	function respawn(min: number, max: number) {
 		if (!spawn) return
-		void engineRef.current?.editSpawn(spawnKey(spawn), { respawnSecs: Math.max(0, min), respawnMaxSecs: Math.max(0, min, max) }, `Respawn time (${spawn.name})`)
+		// In the object editor's own window (#916) a command to the main page, an undo step there.
+		mapActions().edit(spawnKey(spawn), { respawnSecs: Math.max(0, min), respawnMaxSecs: Math.max(0, min, max) }, `Respawn time (${spawn.name})`)
 	}
 	const secs = (e: Event) => {
 		const v = (e.currentTarget as HTMLInputElement).valueAsNumber
@@ -245,7 +235,7 @@
 									>Reference list {-it.minCount} <span class="dim">×{it.maxCount}</span></td
 								>
 							{:else}
-								<td class="item" use:idMenu={{ ids: [idOf('item', it.item)], name: it.name }} {...hoverItem(it.item, it.displayId)}>
+								<td class="item" use:idMenu={{ ids: [idOf('item', it.item)], name: it.name, actions: () => mailItems(it) }} {...hoverItem(it.item, it.displayId)}>
 									<ItemIcon displayId={it.displayId} />
 									<span style:color={QUALITY[it.quality] ?? QUALITY[1]}>{it.name || '(unknown item)'}</span>
 									<span class="dim">{it.item}{it.chance < 0 ? ' · quest' : ''}</span>

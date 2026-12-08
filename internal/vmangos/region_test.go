@@ -137,12 +137,17 @@ func TestRegionNoEditRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The block's tiles come first and the WDL last. Between them sit the tiles outside the block that
-	// list a model an earlier compile moved (#647), so their number depends on the client's patch.
-	if len(files) < 5 || files[len(files)-1].Name != wdlPath("Azeroth") {
-		t.Fatalf("a 2x2 region writes 4 tiles and the WDL, got %d files", len(files))
+	// The block's tiles come first and the WDL last, when the block's horizon differs from the one the
+	// client reads now (#990). Between them sit the tiles outside the block that list a model an earlier
+	// compile moved (#647), so their number depends on the client's patch.
+	tileFiles := files
+	if n := len(files); n > 0 && files[n-1].Name == wdlPath("Azeroth") {
+		tileFiles = files[:n-1]
 	}
-	for k, f := range files[:len(files)-1] {
+	if len(tileFiles) < 4 {
+		t.Fatalf("a 2x2 region writes 4 tiles, got %d files", len(files))
+	}
+	for k, f := range tileFiles {
 		inBlock := k < view.Size*view.Size
 		isBlockTile := false
 		for j := 0; j < view.Size; j++ {
@@ -154,7 +159,6 @@ func TestRegionNoEditRoundTrip(t *testing.T) {
 			t.Fatalf("file %d is %s: the block's 4 tiles come first, then only tiles outside it", k, f.Name)
 		}
 	}
-	wdl := files[len(files)-1]
 	// The same edit builds the same bytes, so a save with nothing edited finds every file unchanged.
 	twice, err := BuildRegion(dataDir, edit)
 	if err != nil {
@@ -165,12 +169,19 @@ func TestRegionNoEditRoundTrip(t *testing.T) {
 			t.Fatalf("%s differs between two builds of the same edit", files[k].Name)
 		}
 	}
-	// The block's horizon is sampled from its heights, and the rest of the map's is the client's.
+	// The block's horizon is sampled from its heights where they differ from the client's own tile, and
+	// is the client's own (without Meld's patch) where they don't (#990); the rest of the map's is the
+	// client's as it reads it now.
 	set, err := mpq.OpenDataDir(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, err := set.ReadFile(wdlPath("Azeroth"))
+	if err != nil {
+		set.Close()
+		t.Fatal(err)
+	}
+	unpatched, err := readUnpatched(set, wdlPath("Azeroth"))
 	set.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -179,22 +190,30 @@ func TestRegionNoEditRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now, err := ParseWDL(wdl.Data)
+	base, err := ParseWDL(unpatched)
 	if err != nil {
 		t.Fatal(err)
+	}
+	now := was
+	if len(tileFiles) < len(files) {
+		if now, err = ParseWDL(files[len(files)-1].Data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(now) != len(was) {
 		t.Fatalf("the WDL has %d tiles, the client's %d", len(now), len(was))
 	}
 	for k, h := range was {
 		x, y := k%MapTiles-view.X, k/MapTiles-view.Y
-		want := *h
 		if x >= 0 && y >= 0 && x < view.Size && y < view.Size {
 			stride := view.Size*tileCells + 1
-			want = *WDLTileOf(view.Heights[y*tileCells*stride+x*tileCells:], stride)
+			if sampled := *WDLTileOf(view.Heights[y*tileCells*stride+x*tileCells:], stride); *now[k] != sampled && *now[k] != *base[k] {
+				t.Fatalf("tile %d's horizon is neither sampled from its heights nor the client's own", k)
+			}
+			continue
 		}
-		if *now[k] != want {
-			t.Fatalf("tile %d's horizon is not the one expected", k)
+		if *now[k] != *h {
+			t.Fatalf("tile %d's horizon is not the client's", k)
 		}
 	}
 	// Each tile's heights must sit at its place in the stitched block, checked against a tile read on its own.
@@ -473,6 +492,44 @@ func TestBaseRegionPaintSkipsMeldsPatch(t *testing.T) {
 	}
 }
 
+// TestBaseRegionEffectsAreBasePaints reads a 2x2 block's chunk effects without Meld's patch: each
+// chunk's layers must be ReadBaseRegionPaint's, with no area or alpha, for the tufts of a region
+// opened from a file (#1056); a WMO-only map has none. It needs WOW_DIR set to the client.
+func TestBaseRegionEffectsAreBasePaints(t *testing.T) {
+	dir := testclient.DataDir(t)
+	dataDir, err := wow.ResolveDataDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const x, y, size = 32, 48, 2
+	paint, err := ReadBaseRegionPaint(dataDir, "Azeroth", x, y, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := ReadBaseRegionEffects(dataDir, "Azeroth", x, y, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) != len(paint.Chunks) {
+		t.Fatalf("%d chunks, the paint has %d", len(chunks), len(paint.Chunks))
+	}
+	for k, want := range paint.Chunks {
+		got := chunks[k]
+		if got.IndexX != want.IndexX || got.IndexY != want.IndexY || got.AreaID != 0 || len(got.Layers) != len(want.Layers) {
+			t.Fatalf("chunk %d: %d,%d area %d with %d layers, the paint has %d,%d with %d", k, got.IndexX, got.IndexY, got.AreaID, len(got.Layers), want.IndexX, want.IndexY, len(want.Layers))
+		}
+		for l := range want.Layers {
+			if got.Layers[l] != want.Layers[l] {
+				t.Fatalf("chunk %d layer %d: %+v, the paint has %+v", k, l, got.Layers[l], want.Layers[l])
+			}
+		}
+	}
+	none, err := ReadBaseRegionEffects(dataDir, "DeeprunTram", 0, 0, 1)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("a building's map gave %d chunks, %v; want none", len(none), err)
+	}
+}
+
 // TestRegionUnpaintedChunksKeepClientAlpha sends every chunk of a real tile back with the weights the
 // editor reads from it (ClientWeights, which tileImport.test.ts pins to tilePaint), as Compile does:
 // the tile must come out as the same save without paint writes it, byte for byte, where before #526
@@ -588,7 +645,8 @@ func TestRegionHeadersWritten(t *testing.T) {
 }
 
 // TestRegionHolesRoundTrip sends a real region's holes back as the editor does (every chunk's cell
-// rows in its header): every chunk must keep the hole bits the client has. It needs WOW_DIR set.
+// rows in its header): every chunk must keep the hole bits the client has. The block must hold holes
+// (the Deadmines' cave mouths), or the check means nothing. It needs WOW_DIR set.
 func TestRegionHolesRoundTrip(t *testing.T) {
 	dir := testclient.DataDir(t)
 	dataDir, err := wow.ResolveDataDir(dir)
@@ -602,7 +660,7 @@ func TestRegionHolesRoundTrip(t *testing.T) {
 	}
 	perRow := ChunksPerTileSide * view.Size
 	var headers []HeaderSpec
-	holed := 0
+	holed, cells := 0, 0
 	for _, c := range view.Chunks {
 		rows := c.Holes
 		if rows == nil {
@@ -610,7 +668,17 @@ func TestRegionHolesRoundTrip(t *testing.T) {
 		} else {
 			holed++
 		}
+		for _, row := range c.Holes {
+			for b := 0; b < 8; b++ {
+				if row&(1<<b) != 0 {
+					cells++
+				}
+			}
+		}
 		headers = append(headers, HeaderSpec{Chunk: c.IndexY*perRow + c.IndexX, Holes: rows})
+	}
+	if holed == 0 || cells == 0 {
+		t.Fatalf("no holes in Azeroth's tiles 31–32 × 49–50 (%d chunks, %d cells), but the Deadmines there have cave mouths", holed, cells)
 	}
 	edit := RegionEdit{MapName: view.MapName, X: view.X, Y: view.Y, Size: view.Size, Heights: EncodeHeights(view.Heights), Objects: view.Objects, Headers: headers}
 	files, err := BuildRegion(dataDir, edit)
@@ -651,7 +719,7 @@ func TestRegionHolesRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d chunks with holes kept", holed)
+	t.Logf("%d chunks with holes (%d hole cells) kept", holed, cells)
 }
 
 // TestRegionLiquidsUnchanged reads a real tile's liquids, as a region opens them, and hands them back:

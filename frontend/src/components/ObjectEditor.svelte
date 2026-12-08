@@ -1,13 +1,20 @@
 <script lang="ts">
+	import { untrack } from 'svelte'
 	import { idMenu, idOf } from '../lib/ui/copyId'
 	import { editor, setStatus, ui } from '../lib/state/editor.svelte'
-	import { engineRef } from '../lib/state/engineRef'
-	import { CreateObject, NextObjectLoot, ObjectModel, ReadObject, SaveObject } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
+	import { shareForget } from '../lib/toolwin/editorPage'
+	import type { SlotTarget } from '../lib/toolwin/editors'
+	import { mapActions, selectSpawnOnMap, spawnFieldsView } from '../lib/toolwin/spawnFieldsHost.svelte'
+	import { GUEST_TEMPLATE_REASON } from '../lib/session/peers'
+	import { CreateObject, ExportObjects, ImportObjects, NextObjectLoot, ObjectModel, OpenObjectsDialog, PlanObjectImport, ReadObject, SaveObject } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
 	import { TemplateEditor } from '../lib/ui/templateEditor.svelte'
+	import { focusField } from '../lib/ui/focusField'
+	import { askImport as planImport, carriedText, exportRow, runImport } from '../lib/ui/templateIo'
 	import { fieldGroups } from '../lib/world/creatureFields'
-	import { objectFieldGroups } from '../lib/world/objectFields'
-	import { objectEntryFields, selectSpawn } from '../lib/world/spawnEdits'
+	import { objectFieldGroups, pageColumn } from '../lib/world/objectFields'
+	import { objectEntryFields } from '../lib/world/spawnEdits'
 	import { objectTypeName, spawnType } from '../lib/world/spawnInfo'
 	import { spawnKey } from '../lib/world/SpawnLayer'
 	import CreaturePreview from './CreaturePreview.svelte'
@@ -15,6 +22,7 @@
 	import EditorFrame from './EditorFrame.svelte'
 	import LootTab from './LootTab.svelte'
 	import ObjectSoundsTab from './ObjectSoundsTab.svelte'
+	import PagesTab from './PagesTab.svelte'
 	import QuestsTab from './QuestsTab.svelte'
 	import { forgetObjectTemplates, loadObjectTemplates, objectCategory } from './SpawnBrowser.svelte'
 	import SpawnFields from './SpawnFields.svelte'
@@ -32,12 +40,27 @@
 	// opens that object to edit. Display (#230) picks the template's display from thumbnails, as the
 	// creature editor's Looks tab does; hovering a tile shows it big on the left. Sounds (#674) sets the
 	// sounds the game plays near the object, its display's sound slots in the client's
-	// GameObjectDisplayInfo.dbc, written into Meld's patch with the same Save.
+	// GameObjectDisplayInfo.dbc, written into Meld's patch with the same Save; a display other objects share
+	// can be copied to one of the object's own there first (#723). Text (#139) edits what a
+	// readable object (a tombstone, a plaque, a note) says, its page_text pages, saved with the same Save.
+	// Export… and Import… (#939) write and read an SQL script of the object's template rows with its
+	// quests and contents (internal/vmangos/objectscripts.go).
 
-	type Tab = 'spawn' | 'object' | 'display' | 'sounds' | 'contents' | 'quests' | 'find' | 'new'
+	// In the desktop app it opens as its own OS window (#916, components/toolwin/EditorToolWindow.svelte), as
+	// the creature editor does: it runs whole on that page's own `ui.objectEditor` and tells the window when it
+	// has unsaved changes. What it does on the map (the spawn's fields and its change to another object, a
+	// saved template applied to its spawns, Place in world, a pool mate picked) goes through mapActions
+	// (lib/toolwin/spawnFieldsHost.svelte.ts): in its window each is a command the main page runs as an undo
+	// step of its History; the spawn it shows is the main page's selected one.
+	let { onunsaved }: { onunsaved?: (unsaved: boolean) => void } = $props()
+	const map = mapActions()
+
+	type Tab = 'spawn' | 'object' | 'use' | 'display' | 'text' | 'sounds' | 'contents' | 'quests' | 'find' | 'new'
 
 	/** GAMEOBJECT_TYPE_QUESTGIVER: the one object type the server lets offer and take quests. */
 	const QUEST_GIVER_TYPE = 2
+	/** GAMEOBJECT_TYPE_TEXT: a readable object, its first page in data0. */
+	const TEXT_TYPE = 9
 
 	const target = $derived(ui.objectEditor)
 	/** The spawn the editor was opened from, as the panel's copy of it. */
@@ -50,6 +73,8 @@
 	let questsTab = $state<QuestsTab | null>(null)
 	let soundsDirty = $state(false)
 	let soundsTab = $state<ObjectSoundsTab | null>(null)
+	let pagesDirty = $state(false)
+	let pagesTab = $state<PagesTab | null>(null)
 
 	// Opening another object reads its template and picks the first tab.
 	const ed = new TemplateEditor<{ key: string | null; entry: number }, vmangos.TemplateRecord>({
@@ -57,7 +82,7 @@
 		entry: (t) => t.entry,
 		read: ReadObject,
 		clear: () => (ui.objectEditor = null),
-		dirty: () => lootDirty || questsDirty || soundsDirty,
+		dirty: () => lootDirty || questsDirty || soundsDirty || pagesDirty,
 		onopen: (t, before) => {
 			const sameSpawn = before !== '' && before.startsWith(`${t.key}|`) && t.key !== null
 			if (t.entry === 0) {
@@ -73,10 +98,12 @@
 			lootDirty = false
 			questsDirty = false
 			soundsDirty = false
+			pagesDirty = false
 		},
 		onrevert: () => {
 			lootTab?.revert()
 			soundsTab?.revert()
+			pagesTab?.revert()
 		},
 		ondiscard: () => questsTab?.revert(),
 		onclose: () => {
@@ -85,15 +112,60 @@
 		},
 	})
 	ed.follow(() => target)
+	// Opened on a tab of its own (the right-click menu's Edit text…), once the opening above has picked its first one.
+	$effect(() => {
+		const want = target?.tab
+		if (want) untrack(() => (tab = want))
+	})
 	const record = $derived(ed.record)
 	const values = $derived(ed.values)
 	const saved = $derived(ed.saved)
 	const changes = $derived(ed.changes)
 	const changeCount = $derived(ed.changeCount)
-	/** Anything unsaved that Save object writes: the template's values, the contents or the sounds. */
-	const unsaved = $derived(changeCount > 0 || lootDirty || soundsDirty)
+	/** Anything unsaved that Save object writes: the template's values, the contents, the text or the sounds. */
+	const unsaved = $derived(changeCount > 0 || lootDirty || pagesDirty || soundsDirty)
 	/** Anything unsaved at all, the quests (saved apart) too: what closing asks about. */
 	const anyUnsaved = $derived(ed.unsaved)
+	$effect(() => onunsaved?.(anyUnsaved))
+
+	/** Opens the editor on `t` (its window was opened again on another object or spawn, or on its Text tab), asking about unsaved changes first. */
+	export function openTarget(t: SlotTarget) {
+		const next = { key: t.key ?? null, entry: t.entry, ...(t.tab ? { tab: t.tab } : {}), ...(t.field ? { field: t.field } : {}) }
+		if (!target) ui.objectEditor = next
+		else if (target.key !== next.key || target.entry !== next.entry) ed.leave(() => (ui.objectEditor = next))
+		else if (next.tab) tab = next.tab
+		else if (t.field) wantField = t.field
+	}
+
+	// Opened on a column (File › Check Map's Edit, #951): once its template is read, the field tab
+	// that holds it, scrolled to the column's field.
+	let wantField = $state<string | null>(null)
+	$effect(() => {
+		const f = target?.field
+		if (f) untrack(() => (wantField = f))
+	})
+	$effect(() => {
+		const col = wantField
+		if (!col || !record || record.entry !== target?.entry) return
+		untrack(() => {
+			wantField = null
+			const title = groups.find((g) => g.fields.some((f) => f.col === col))?.title
+			tab = title ? groupTab(title) : 'object'
+			focusField(col)
+		})
+	})
+
+	/** Closes the editor, asking first with unsaved changes: its window's own close button (#916). */
+	export function askClose() {
+		ed.close()
+	}
+
+	/** Forgets the object templates and displays the lists read, here and in the main page. */
+	function forgetObjects() {
+		forgetObjectTemplates()
+		forgetObjectDisplays()
+		shareForget({ objectTemplates: true })
+	}
 	// The model of the template's display, for the preview and the Display box's note.
 	let templateModel = $state('')
 	$effect(() => {
@@ -112,6 +184,10 @@
 				)
 			: [],
 	)
+	/** The field tab a group is on (#1024): what the object's type does and its money on What it does, the rest on Object, so each fits one screen. */
+	const groupTab = (title: string): Tab => (title.startsWith('What a') || title === 'Money' ? 'use' : 'object')
+	/** The column holding the object's first page, for the Text tab (null for a type that reads none). */
+	const pageCol = $derived(pageColumn(Number(values.type) || 0))
 	const columnKind = $derived(new Map((record?.columns ?? []).map((c) => [c.name, c])))
 
 	// The spawn turned into another object (here, or by an undo): the Object tab follows it, once its
@@ -156,6 +232,7 @@
 		[
 			changeCount ? `${changeCount} unsaved ${changeCount === 1 ? 'change' : 'changes'} to the object` : '',
 			lootDirty ? 'unsaved changes to the contents' : '',
+			pagesDirty ? 'unsaved changes to the text' : '',
 			soundsDirty ? 'unsaved changes to the sounds' : '',
 			questsDirty ? 'unsaved changes to the quests' : '',
 		]
@@ -169,20 +246,21 @@
 		if (!r || !unsaved) return
 		void ed.save('Saving the game object', async () => {
 			if (changeCount > 0) {
+				if (spawnFieldsView().guestMap) throw new Error(GUEST_TEMPLATE_REASON)
 				const before = { ...saved }
 				await SaveObject(r.entry, r.patch, changes)
 				ed.markSaved()
-				forgetObjectTemplates()
-				forgetObjectDisplays()
-				await engineRef.current?.applyObjectTemplate(r.entry, values, before)
+				forgetObjects()
+				await map.applyObjectTemplate(r.entry, $state.snapshot(values), before)
 			}
 			const rows = (await lootTab?.save()) ?? -1
-			const what = rows >= 0 ? ` and its contents (${rows} ${rows === 1 ? 'row' : 'rows'})` : ''
-			const database = changeCount > 0 || rows >= 0
+			const pages = (await pagesTab?.save()) ?? -1
+			const what = (rows >= 0 ? ` and its contents (${rows} ${rows === 1 ? 'row' : 'rows'})` : '') + (pages >= 0 ? ` and its text (${pages} ${pages === 1 ? 'page' : 'pages'})` : '')
+			const database = changeCount > 0 || rows >= 0 || pages >= 0
 			// The sounds last: they are the client's, and the database's share is written by then.
 			const sounds = (await soundsTab?.save()) ?? null
 			const heard = !sounds?.changed ? '' : sounds.waiting ? " Its sounds wait for the game to close, then go into the client's patch." : " Its sounds are in the client's patch."
-			const said = database ? `Saved ${values.name} (entry ${r.entry})${what} to the world database. Restart the world server and the game to see it in the game.` : `Saved the sounds of ${values.name}'s display.`
+			const said = database ? `Saved ${values.name} (entry ${r.entry})${what} to the world database. ${SERVER_RELOADS} Restart the game to see it there.` : `Saved the sounds of ${values.name}'s display.`
 			setStatus(said + heard + (sounds?.changed && !database ? ' Restart the game to hear them.' : ''), 10000)
 		})
 	}
@@ -207,6 +285,20 @@
 		}
 	}
 
+	/**
+	 * Makes the object readable (Text's Make it readable): a text object (type 9) with no text yet, which
+	 * the Text tab then gives. The other data columns meant something else for the old type, so they are
+	 * cleared. Saved with Save.
+	 */
+	function makeReadable() {
+		if (!record) return
+		const v = { ...values }
+		for (const c of record.columns) if (/^data\d+$/.test(c.name)) v[c.name] = '0'
+		v.type = String(TEXT_TYPE)
+		ed.values = v
+		setStatus(`${values.name} is a text object now: give it its text, then Save.`, 8000)
+	}
+
 	/** The template as the Place tool and the spawn's entry change take it, from the record's values. */
 	function templateOf(entry: number, v: Record<string, string>): vmangos.ObjectTemplate {
 		return { entry, name: v.name ?? '', type: Number(v.type) || 0, display: Number(v.displayId) || 0, size: Number(v.size) || 1, model: templateModel }
@@ -214,9 +306,7 @@
 
 	function place() {
 		if (!record) return
-		ui.placeObject = templateOf(record.entry, saved)
-		ui.placeCreature = null
-		editor.tool = 'select'
+		map.placeObject(templateOf(record.entry, $state.snapshot(saved)))
 		ed.close(true)
 		setStatus(`Click the ground to place ${saved.name}. Shift+click places more; Esc stops.`, 10000)
 	}
@@ -262,7 +352,7 @@
 	/** A pool mate was picked: the editor moves to it, once unsaved changes are dealt with. */
 	function switchTo(o: vmangos.WorldSpawn) {
 		const go = () => {
-			selectSpawn(o)
+			selectSpawnOnMap(o)
 			ui.objectEditor = { key: spawnKey(o), entry: o.entry }
 		}
 		ed.leave(go)
@@ -272,7 +362,7 @@
 		const s = spawn
 		if (!s || t.entry === s.entry) return
 		hovered = null
-		void engineRef.current?.editSpawn(spawnKey(s), objectEntryFields(t), `Change ${s.name} to ${t.name}`)
+		map.edit(spawnKey(s), objectEntryFields(t), `Change ${s.name} to ${t.name}`)
 	}
 
 	// A new object: from scratch or as a copy of the one that was open.
@@ -303,8 +393,7 @@
 			const base = copyThis && copySource ? copySource.entry : 0
 			const entry = await CreateObject(base, name)
 			newName = ''
-			forgetObjectTemplates()
-			forgetObjectDisplays()
+			forgetObjects()
 			templates = []
 			ui.objectEditor = { key: null, entry }
 			setStatus(`Made game object ${entry}, ${name}. Edit it, save, then place it.`, 8000)
@@ -314,10 +403,54 @@
 			creating = false
 		}
 	}
+
+	// Export and import (#939): SQL scripts of gameobject_template rows with the quests each object starts
+	// and ends and a chest's contents (internal/vmangos/objectscripts.go).
+	function exportObject() {
+		if (record) void exportRow(ed, { kind: 'object', entry: record.entry, name: saved.name ?? '', unsaved, write: ExportObjects })
+	}
+
+	/** An import being confirmed: the script's path and what it writes. */
+	let plan = $state<{ path: string; plan: vmangos.ObjectImport } | null>(null)
+	let importing = $state(false)
+
+	function askImport() {
+		planImport(ed, { pick: OpenObjectsDialog, plan: PlanObjectImport, set: (p) => (plan = p) })
+	}
+
+	function confirmImport() {
+		if (!plan) return
+		const { path } = plan
+		void runImport(ed, {
+			run: () => ImportObjects(path),
+			clear: () => (plan = null),
+			forget: () => {
+				forgetObjects()
+				templates = []
+			},
+			open: target?.entry,
+			openEntry: (entry) => {
+				// The open object's tabs read their rows again: the import replaced its quests and contents.
+				if (entry === target?.entry) {
+					lootTab?.revert()
+					questsTab?.revert()
+				}
+				ui.objectEditor = { key: entry === target?.entry ? target.key : null, entry }
+			},
+			note: (entries) => `Imported ${entries.length} game ${entries.length === 1 ? 'object' : 'objects'} into the world database. ${SERVER_RELOADS} Restart the game to see it there.`,
+			status: 10000,
+			busy: (b) => (importing = b),
+		})
+	}
+
+	/** A list the import replaces, as the plan bar says it. */
+	function listText(l: vmangos.ListImport): string {
+		return `${l.what} of ${l.of} ${l.entry} (${l.rows}${l.had ? `, replacing ${l.had}` : ''})`
+	}
 </script>
 
 {#if target}
-	<EditorFrame {ed} label="Game object editor" z={150} {unsavedText} blocked={() => !!ui.questEditor}>
+	<EditorFrame {ed} kind="object" label="Game object editor" z="editor" {unsavedText} blocked={() => !!ui.questEditor}>
 		{#snippet title()}
 			{#if target.entry > 0}
 				<h2>{values.name || saved.name || 'Game object'}</h2>
@@ -332,12 +465,45 @@
 			{/if}
 		{/snippet}
 		{#snippet actions()}
+			<button onclick={askImport} title="Read game objects, with their quests and contents, from an SQL script into the world database">Import…</button>
 			{#if record}
+				<button onclick={exportObject} title="Write this object, with its quests and contents, to an SQL script">Export…</button>
 				<button disabled={ed.saving} onclick={place} title="Place this object in the region">Place in world</button>
 				<button disabled={!unsaved || ed.saving} onclick={() => ed.revert()}>Revert</button>
 				<button class="active" disabled={!unsaved || ed.saving} onclick={save}>
-					{ed.saving ? 'Saving…' : unsaved ? `Save object (${changeCount + (lootDirty ? 1 : 0) + (soundsDirty ? 1 : 0)})` : 'Saved'}
+					{ed.saving ? 'Saving…' : unsaved ? `Save object (${changeCount + (lootDirty ? 1 : 0) + (pagesDirty ? 1 : 0) + (soundsDirty ? 1 : 0)})` : 'Saved'}
 				</button>
+			{/if}
+		{/snippet}
+		{#snippet bars()}
+			{#if plan}
+				{@const rows = plan.plan.objects}
+				<div class="bar warn plan">
+					<div class="what">
+						<strong>Import {rows.length} game object {rows.length === 1 ? 'row' : 'rows'} into the world database?</strong>
+						<span>
+							{rows
+								.slice(0, 12)
+								.map((o) => `${o.name || 'object'} (${o.entry}${o.patch ? `, patch ${o.patch}` : ''}${o.exists ? ', replaces it' : ', new'})`)
+								.join('; ')}{rows.length > 12 ? `; and ${rows.length - 12} more` : ''}.
+						</span>
+						{#if plan.plan.lists?.length}
+							<span>Replaces the lists: {plan.plan.lists.slice(0, 12).map(listText).join('; ')}{plan.plan.lists.length > 12 ? `; and ${plan.plan.lists.length - 12} more` : ''}.</span>
+						{:else}
+							<span>The script carries no quest lists: the objects keep theirs.</span>
+						{/if}
+						{#if plan.plan.carried?.length}<span>{carriedText(plan.plan.carried)}</span>{/if}
+						{#if plan.plan.missingItems?.length}<span>Items this world database lacks, which the contents then list but the server leaves out: {plan.plan.missingItems.join(', ')}. Import them first (Tools › Items).</span>{/if}
+						{#if plan.plan.missingQuests?.length}<span>Quests this world database lacks, which the server leaves out: {plan.plan.missingQuests.join(', ')}.</span>{/if}
+						{#if plan.plan.others}<span>{plan.plan.others} list {plan.plan.others === 1 ? 'statement or row is' : 'statements and rows are'} of objects, loot lists or pages the script's templates don't name, and left out.</span
+							>{/if}
+						{#if plan.plan.skipped}<span>{plan.plan.skipped} other {plan.plan.skipped === 1 ? 'statement is' : 'statements are'} left out: only gameobject_template rows, quest lists, contents and pages are imported.</span>{/if}
+						{#if plan.plan.unknown?.length}<span>Columns this server's tables lack are left out: {plan.plan.unknown.join(', ')}.</span>{/if}
+						<span>A replaced object or list can't be brought back, unless you exported it first.</span>
+					</div>
+					<button onclick={() => (plan = null)}>Cancel</button>
+					<button class="active" disabled={importing} onclick={confirmImport}>{importing ? 'Importing…' : 'Import'}</button>
+				</div>
 			{/if}
 		{/snippet}
 
@@ -368,7 +534,9 @@
 					{#if !spawn}<button class:on={tab === 'find'} onclick={() => (tab = 'find')}>Find object</button>{/if}
 					{#if spawn}<button class:on={tab === 'spawn'} onclick={() => (tab = 'spawn')}>This spawn</button>{/if}
 					{#if record}<button class:on={tab === 'object'} onclick={() => (tab = 'object')}>Object</button>{/if}
+					{#if record}<button class:on={tab === 'use'} onclick={() => (tab = 'use')}>What it does</button>{/if}
 					{#if record}<button class:on={tab === 'display'} onclick={() => (tab = 'display')}>Display</button>{/if}
+					{#if record}<button class:on={tab === 'text'} onclick={() => (tab = 'text')}>Text{pagesDirty ? ' (1)' : ''}</button>{/if}
 					{#if record}<button class:on={tab === 'sounds'} onclick={() => (tab = 'sounds')}>Sounds{soundsDirty ? ' (1)' : ''}</button>{/if}
 					{#if record}<button class:on={tab === 'contents'} onclick={() => (tab = 'contents')}>Contents</button>{/if}
 					{#if record}<button class:on={tab === 'quests'} onclick={() => (tab = 'quests')}>Quests{questsDirty ? ' (1)' : ''}</button>{/if}
@@ -459,10 +627,10 @@
 							A click sets it, saved with Save object. Hover a tile to see it big on the left.
 						</p>
 						<DisplayPicker kind="object" selected={Number(values.displayId) || 0} onpick={(d) => (values.displayId = String(d.id))} onhover={(d) => (hoveredDisplay = d)} />
-					{:else if tab === 'contents' || tab === 'quests' || tab === 'sounds'}
-						<!-- The Contents, Quests and Sounds tabs stay mounted below, so their unsaved rows survive a tab switch. -->
+					{:else if tab === 'contents' || tab === 'quests' || tab === 'sounds' || tab === 'text'}
+						<!-- The Contents, Text, Quests and Sounds tabs stay mounted below, so their unsaved rows survive a tab switch. -->
 					{:else if record}
-						{#each groups as g (g.title)}
+						{#each groups.filter((g) => groupTab(g.title) === (tab === 'use' ? 'use' : 'object')) as g (g.title)}
 							<h3>{g.title}</h3>
 							<TemplateFields fields={g.fields} {values} columns={columnKind} {changes} onset={(col, v) => (values[col] = v)} />
 						{/each}
@@ -486,8 +654,28 @@
 								onset={(col, v) => (values[col] = v)}
 							/>
 						</div>
+						<div hidden={tab !== 'text'}>
+							<PagesTab
+								bind:this={pagesTab}
+								bind:dirty={pagesDirty}
+								entry={record.entry}
+								name={values.name || saved.name || 'This object'}
+								type={Number(values.type) || 0}
+								column={pageCol}
+								page={pageCol ? Number(values[pageCol]) || 0 : 0}
+								onsetpage={(id) => pageCol && (values[pageCol] = String(id))}
+								onmakereadable={makeReadable}
+							/>
+						</div>
 						<div hidden={tab !== 'sounds'}>
-							<ObjectSoundsTab bind:this={soundsTab} bind:dirty={soundsDirty} display={Number(values.displayId) || 0} active={tab === 'sounds'} />
+							<ObjectSoundsTab
+								bind:this={soundsTab}
+								bind:dirty={soundsDirty}
+								display={Number(values.displayId) || 0}
+								savedDisplay={Number(saved.displayId) || 0}
+								active={tab === 'sounds'}
+								onowndisplay={(d) => (values.displayId = String(d))}
+							/>
 						</div>
 						<div hidden={tab !== 'quests'}>
 							<QuestsTab bind:this={questsTab} bind:dirty={questsDirty} kind="object" entry={record.entry} name={saved.name || values.name || ''} ready={Number(saved.type) === QUEST_GIVER_TYPE} />
@@ -500,6 +688,12 @@
 {/if}
 
 <style>
+	.bar.plan .what {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
 	.error {
 		color: var(--danger-text);
 		overflow-wrap: anywhere;
@@ -521,9 +715,9 @@
 		font-size: 12px;
 	}
 	.right {
-		/* One width on every tab, so the preview beside it never moves. */
+		/* One width on every tab, so the preview beside it never moves; the creature editor's (#1024). */
 		flex: none;
-		width: min(560px, calc(45 * var(--vw)));
+		width: min(720px, calc(52 * var(--vw)));
 		min-width: 0;
 		display: flex;
 		flex-direction: column;

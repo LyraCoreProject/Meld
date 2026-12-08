@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"Meld/internal/testclient"
 	"Meld/internal/wow"
 )
 
@@ -58,11 +59,11 @@ func humanTables(t *testing.T) *modelTables {
 	cde[8+wearHelm], cde[8+wearShoulder], cde[8+wearChest], cde[8+wearGloves] = 100, 101, 102, 103
 	cde[18] = "Bake.blp"
 	return &modelTables{
-		creatureDisplay:   testDBC(t, 12, []any{10, 1, 0, 5, 0}),
-		creatureModelData: testDBC(t, 3, []any{1, 0, `Character\Human\Male\HumanMale.mdx`}),
-		objectDisplay:     testDBC(t, 2),
-		creatureExtra:     testDBC(t, 19, cde),
-		itemDisplay: testDBC(t, 23,
+		creatureDisplay:   testTable(t, dbcCreatureDisplay, []any{10, 1, 0, 5, 0}),
+		creatureModelData: testTable(t, dbcCreatureModel, []any{1, 0, `Character\Human\Male\HumanMale.mdx`}),
+		objectDisplay:     testTable(t, dbcObjectDisplay),
+		creatureExtra:     testTable(t, dbcCreatureExtra, cde),
+		itemDisplay: testTable(t, dbcItemDisplay,
 			[]any{100, "Helm_A.mdx", "", "HelmTex", "", "", "", 0, 0, 0, 0, 0, 50, 51},
 			[]any{101, "LShoulder_A.mdx", "RShoulder_A.mdx", "ShoulderTex", "ShoulderTex"},
 			// 102: a robe with sleeves (geoset groups at 6-8); 103: gloves of variant 2.
@@ -71,15 +72,15 @@ func humanTables(t *testing.T) *modelTables {
 			[]any{104, "Sword_A.mdx", "", "SwordTex"},
 			[]any{105, "Shield_A.mdx", "", "ShieldTex"},
 			[]any{106, "Bow_A.mdx", "", "BowTex"}),
-		hairGeosets: testDBC(t, 6, []any{1, 1, 0, 2, 5, 0}),
-		facialHair:  testDBC(t, 9, []any{1, 0, 3, 0, 0, 0, 2, 3, 0}),
-		sections: testDBC(t, 10,
+		hairGeosets: testTable(t, dbcHairGeosets, []any{1, 1, 0, 2, 5, 0}),
+		facialHair:  testTable(t, dbcFacialHair, []any{1, 0, 3, 0, 0, 0, 2, 3, 0}),
+		sections: testTable(t, dbcCharSections,
 			[]any{1, 1, 0, 0, 0, 0, "Skin.blp", "", ""},
 			[]any{2, 1, 0, 3, 2, 1, "Hair.blp", "", ""}),
-		races: testDBC(t, 7, []any{1, 0, 0, 0, 0, 0, "Hu"}),
+		races: testTable(t, dbcChrRaces, []any{1, 0, 0, 0, 0, 0, "Hu"}),
 		// Helmet 50 hides the hair of race 1 (bit 1<<1) and leaves the facial hair and ears alone.
-		helmVis: testDBC(t, 6, []any{50, 1 << 1, 0, 0, 0, 0}),
-		emotes:  testDBC(t, 7, []any{233, "WORK", 69}),
+		helmVis: testTable(t, dbcHelmVis, []any{50, 1 << 1, 0, 0, 0, 0}),
+		emotes:  testTable(t, dbcEmotes, []any{233, "WORK", 69}),
 	}
 }
 
@@ -101,8 +102,8 @@ func TestCreatureLookDressesAHumanoid(t *testing.T) {
 			t.Errorf("geosets %v lack %d", geo, want)
 		}
 	}
-	if slices.Contains(geo, 5) {
-		t.Errorf("the helmet hides human hair, but geosets %v show hair style 5", geo)
+	if slices.Contains(geo, 5) || !slices.Contains(geo, 1) {
+		t.Errorf("the helmet puts human hair back to the scalp (1), but geosets are %v", geo)
 	}
 	if slices.Contains(geo, 1301) || slices.Contains(geo, 401) {
 		t.Errorf("the robe and gloves replace the plain legs and hands: %v", geo)
@@ -119,7 +120,7 @@ func TestCreatureLookDressesAHumanoid(t *testing.T) {
 
 func TestCreatureLookShowsHairWithoutAHelmet(t *testing.T) {
 	m := humanTables(t)
-	m.creatureExtra = testDBC(t, 19, []any{5, 1, 0, 0, 0, 2, 1, 3})
+	m.creatureExtra = testTable(t, dbcCreatureExtra, []any{5, 1, 0, 0, 0, 2, 1, 3})
 	d := m.creatureLook(10, gear{})
 	if !slices.Contains(d.look.Geosets, 5) {
 		t.Fatalf("geosets %v lack hair style 5", d.look.Geosets)
@@ -129,6 +130,72 @@ func TestCreatureLookShowsHairWithoutAHelmet(t *testing.T) {
 	}
 	if d.look.Textures[wow.TexBody] != "Skin.blp" {
 		t.Fatalf("without a bake the body is the skin section's texture, got %q", d.look.Textures[wow.TexBody])
+	}
+}
+
+// hairGeosets are the geosets of a look in the hair group (1-99).
+func hairGeosets(geo []int) []int {
+	var hair []int
+	for _, id := range geo {
+		if id > 0 && id < 100 {
+			hair = append(hair, id)
+		}
+	}
+	return hair
+}
+
+// TestCreatureLookShowsTheScalp checks the hair the client draws where no row names a submesh of
+// its own: a bald style (submesh 0) and a style CharHairGeosets lacks both show the scalp (1), and a
+// style without a hair texture takes variation 1's at its colour (#965).
+func TestCreatureLookShowsTheScalp(t *testing.T) {
+	for _, style := range []int{0, 7} {
+		m := humanTables(t)
+		m.creatureExtra = testTable(t, dbcCreatureExtra, []any{5, 1, 0, 0, 0, style, 1, 3})
+		m.hairGeosets = testTable(t, dbcHairGeosets, []any{1, 1, 0, 0, 0, 1}, []any{2, 1, 0, 2, 5, 0})
+		m.sections = testTable(t, dbcCharSections, []any{2, 1, 0, 3, 1, 1, "Hair01.blp", "", ""})
+		d := m.creatureLook(10, gear{})
+		if got := hairGeosets(d.look.Geosets); !slices.Equal(got, []int{1}) {
+			t.Errorf("style %d: hair geosets %v, want the scalp (1)", style, got)
+		}
+		if got := d.look.Textures[wow.TexHair]; got != "Hair01.blp" {
+			t.Errorf("style %d: hair texture %q, want variation 1's", style, got)
+		}
+	}
+}
+
+// TestCreatureLooksLiveShowHair dresses every CreatureDisplayInfoExtra row of the client and checks
+// that each shows exactly one hair submesh, and that the rows the client draws with a hair texture
+// get one: an orc woman's eighth style (CharHairGeosets lists seven) and a bald human man (#965). It
+// needs WOW_DIR.
+func TestCreatureLooksLiveShowHair(t *testing.T) {
+	dataDir, err := wow.ResolveDataDir(testclient.DataDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadModelTables(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.creatureExtra == nil || m.hairGeosets == nil || m.sections == nil {
+		t.Fatal("the client lacks a look table")
+	}
+	none := [wearSlots]int{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}
+	for er := 0; er < m.creatureExtra.records; er++ {
+		var d creatureDisplay
+		m.dressCharacter(&d, er)
+		if hair := hairGeosets(d.look.Geosets); len(hair) != 1 {
+			t.Errorf("extra row %d (%+v): hair geosets %v, want one", m.creatureExtra.u32(er, 0), m.extraLook(er), hair)
+		}
+	}
+	for _, cl := range []charLook{{race: 2, sex: 1, hairStyle: 7}, {race: 1, sex: 0, hairStyle: 0}} {
+		var d creatureDisplay
+		m.dress(&d, cl, none, -1, "")
+		if got := hairGeosets(d.look.Geosets); !slices.Equal(got, []int{1}) {
+			t.Errorf("%+v: hair geosets %v, want the scalp (1)", cl, got)
+		}
+		if d.look.Textures[wow.TexHair] == "" {
+			t.Errorf("%+v: no hair texture", cl)
+		}
 	}
 }
 
@@ -207,12 +274,12 @@ func TestReadEquipment(t *testing.T) {
 // off, a robe's skirt, and a cloak on the back.
 func TestItemLookPaintsBodyArmour(t *testing.T) {
 	m := humanTables(t)
-	m.sections = testDBC(t, 10,
+	m.sections = testTable(t, dbcCharSections,
 		[]any{1, 1, 0, 0, 0, 0, "Skin.blp", "", ""},
 		[]any{2, 1, 0, 1, 0, 0, "FaceLower.blp", "FaceUpper.blp", ""},
 		[]any{3, 1, 0, 4, 0, 0, "Pelvis.blp", "", ""})
 	// 110: a robe naming a hand texture its slot doesn't paint; 111: a cloak of variant 2.
-	m.itemDisplay = testDBC(t, 23,
+	m.itemDisplay = testTable(t, dbcItemDisplay,
 		[]any{110, "", "", "", "", "", 1, 0, 1, 0, 0, 0, 0, 0, "Robe_AU", "", "Robe_HA", "Robe_TU", "", "Robe_LU"},
 		[]any{111, "", "", "Cape_A", "", "", 2})
 	m.components = map[string]bool{}
@@ -251,5 +318,53 @@ func TestItemLookPaintsBodyArmour(t *testing.T) {
 	}
 	if m.itemModelLook(111, 5, 1, 0).Shown {
 		t.Fatal("a display without body textures shows nothing as a chest piece")
+	}
+}
+
+// TestCharacterModelWearsItsEquipment dresses a player character (#880) in its own look and its
+// equipment slots, none of the stand-in NPC's clothes, its melee weapons drawn, or its bow when it
+// holds nothing else.
+func TestCharacterModelWearsItsEquipment(t *testing.T) {
+	m := humanTables(t)
+	m.sections = testTable(t, dbcCharSections,
+		[]any{1, 1, 0, 0, 0, 0, "Skin.blp", "", ""},
+		[]any{2, 1, 0, 3, 2, 1, "Hair.blp", "", ""},
+		[]any{3, 1, 0, 3, 4, 0, "OtherHair.blp", "", ""})
+	m.hairGeosets = testTable(t, dbcHairGeosets, []any{1, 1, 0, 2, 5, 0}, []any{2, 1, 0, 4, 7, 0})
+	parse := func(c CharacterModel) wow.Look {
+		q, err := url.ParseQuery(c.Look)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wow.ParseLook(q)
+	}
+	a := CharacterAppearance{Race: 1, Gender: 0, HairStyle: 4, HairColor: 0}
+	c := m.characterModel(a, []WornItem{{Slot: 0, Display: 100, InvType: 1}, {Slot: 15, Display: 104, InvType: 13}, {Slot: 16, Display: 105, InvType: invShield}, {Slot: 17, Display: 106, InvType: invRanged}})
+	if c.Model != `Character\Human\Male\HumanMale.mdx` {
+		t.Fatalf("model %q", c.Model)
+	}
+	l := parse(c)
+	if l.Textures[wow.TexHair] != "OtherHair.blp" || l.Textures[wow.TexBody] != "Skin.blp" {
+		t.Fatalf("the character's own hair and skin, not the NPC's bake: %+v", l.Textures)
+	}
+	want := []wow.Attachment{
+		{Point: wow.AttachHelm, Model: headItems + "Helm_A_HuM.mdx", Texture: headItems + "HelmTex.blp"},
+		{Point: wow.AttachHandRight, Model: weaponItems + "Sword_A.mdx", Texture: weaponItems + "SwordTex.blp"},
+		{Point: wow.AttachShield, Model: shieldItems + "Shield_A.mdx", Texture: shieldItems + "ShieldTex.blp"},
+	}
+	if !slices.Equal(l.Attach, want) {
+		t.Fatalf("attachments %+v, want %+v", l.Attach, want)
+	}
+	if slices.Contains(l.Geosets, 1302) {
+		t.Fatalf("the NPC's robe isn't the character's: %v", l.Geosets)
+	}
+	hidden := a
+	hidden.HideHelm, hidden.HideCloak = true, true
+	if h := parse(m.characterModel(hidden, []WornItem{{Slot: 0, Display: 100, InvType: 1}, {Slot: 15, Display: 104, InvType: 13}})); slices.ContainsFunc(h.Attach, func(x wow.Attachment) bool { return x.Point == wow.AttachHelm }) {
+		t.Fatalf("Show Helm off leaves the helm off: %+v", h.Attach)
+	}
+	bow := parse(m.characterModel(a, []WornItem{{Slot: 17, Display: 106, InvType: invRanged}}))
+	if len(bow.Attach) != 1 || bow.Attach[0].Point != wow.AttachHandLeft || !slices.Contains(bow.Geosets, 7) {
+		t.Fatalf("a bow alone is drawn, and hair style 4 shown: %+v", bow)
 	}
 }

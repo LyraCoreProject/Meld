@@ -19,28 +19,45 @@ import (
 	"Meld/internal/handoff"
 	"Meld/internal/recovery"
 	"Meld/internal/sandbox"
+	"Meld/internal/session"
 	"Meld/internal/sessionlog"
 	"Meld/internal/vmangos"
 	"Meld/internal/wow"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // App is bound to the frontend. Go owns everything that touches the file
 // system; rendering and editing live entirely in the frontend.
 type App struct {
+	// ctx is the app's context, cancelled when it shuts down; app and win are the Wails app and its
+	// window. All three are nil in the Go tests, which construct App directly.
 	ctx context.Context
-	wow *wow.Client
+	app *application.App
+	win *application.WebviewWindow
+	// toolMu keeps two OpenToolWindow calls from making the same tool window twice (app_toolwindows.go).
+	toolMu sync.Mutex
+	// toolClose holds the tool windows' unsaved edits and their stopped closes (app_toolwindows.go, #912).
+	toolClose toolCloseGuard
+	wow       *wow.Client
+	// other is the client assets are imported from (app_otherclient.go, #858), read-only.
+	other *wow.Client
 	// handoffs holds the binary parts of bound replies until the page fetches them (#636).
 	handoffs handoff.Store
 
 	cfgMu sync.Mutex // bound methods run concurrently
 	cfg   config.Config
 
+	// regionParts holds the region edits sent in parts, too large for one binding call (app_regionparts.go).
+	regionParts regionPartStore
+
 	// rec holds the autosaved copies of dirty maps; nil if its folder couldn't be made.
 	rec *recovery.Store
 	// slog is this session's log file in the user cache; nil if its folder couldn't be made.
 	slog *sessionlog.Log
+	// debugLog is whether MELD_DEBUG_LOG asked for the asset requests and the page's console
+	// warnings in the session log (#626, app_debuglog.go).
+	debugLog bool
 	// unsaved is whether an open map has unsaved changes (SetUnsaved).
 	unsaved atomic.Bool
 	// closeAsked is when a close was stopped and not yet answered (AckClose), in Unix ms; 0 for none.
@@ -60,6 +77,8 @@ type App struct {
 	// benillaMu guards benillaBuild, the state of Game › Build Benilla (app_game.go).
 	benillaMu    sync.Mutex
 	benillaBuild BenillaBuild
+	// serverControl is whether the File menu's Start, Stop or Restart Server runs (app_server.go, #857).
+	serverControl atomic.Bool
 
 	// The probes' throwaway client (app_sandbox.go, #368). sandboxData, under cfgMu, is its Data
 	// folder while it is on; the rest is under sandboxMu.
@@ -72,10 +91,17 @@ type App struct {
 
 	// lyraSession is the realm `lyracore editor` started Meld with (app_lyracore.go); nil for none.
 	lyraSession *lyraSession
+
+	// The shared editing session this Meld hosts or has joined (app_session.go, #728), under sessMu:
+	// sessHost or sessGuest, and sessDone, which closes once the guest's session ends.
+	sessMu    sync.Mutex
+	sessHost  *session.Host
+	sessGuest *session.Guest
+	sessDone  chan struct{}
 }
 
 func NewApp() *App {
-	a := &App{wow: wow.NewClient(), cfg: config.Load(), lyraSession: lyraSessionFromEnv()}
+	a := &App{wow: wow.NewClient(), other: wow.NewClient(), cfg: config.Load(), debugLog: debugLogOn() || len(debugWindowKinds()) > 0, lyraSession: lyraSessionFromEnv()}
 	// `lyracore editor`'s client folder, for this session: config.Update writes only the fields it
 	// changes, so it is not saved.
 	if p := strings.TrimSpace(os.Getenv(envWowPath)); p != "" {
@@ -89,16 +115,16 @@ func NewApp() *App {
 	return a
 }
 
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+func (a *App) startup() {
 	a.startRecovery()
 	a.startSessionLog()
+	a.startDebugWindows(debugWindowKinds())
 	// Client files saved while the game ran last time go into the patch once it isn't running.
 	a.watchPending()
 	if a.cfg.WowPath != "" {
 		go func() {
 			_ = a.wow.Open(a.cfg.WowPath)
-			runtime.EventsEmit(a.ctx, "wow:status", a.wow.Status())
+			a.emit("wow:status", a.wow.Status())
 		}()
 	}
 }
@@ -113,12 +139,12 @@ func (a *App) SetUnsaved(unsaved bool) {
 // and asks the frontend to show the "Unsaved changes" dialog, as File › Quit does (#188).
 // A frontend that hangs never answers, so a second close after closeAckWait without an answer
 // (AckClose) goes through; the autosaved copies then hold the unsaved maps.
-func (a *App) beforeClose(ctx context.Context) bool {
-	a.saveWindow(ctx)
+func (a *App) beforeClose() bool {
+	a.saveWindow()
 	if !a.stopClose(time.Now()) {
 		return false
 	}
-	runtime.EventsEmit(ctx, "app:close")
+	a.emit("app:close")
 	return true
 }
 
@@ -141,18 +167,21 @@ func (a *App) AckClose() {
 	a.closeAsked.Store(0)
 }
 
-func (a *App) saveWindow(ctx context.Context) {
+func (a *App) saveWindow() {
+	if a.win == nil {
+		return
+	}
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
 	w := &a.cfg.Window
 	switch {
-	case runtime.WindowIsMinimised(ctx):
+	case a.win.IsMinimised():
 		// Keep the size from before it was minimised.
-	case runtime.WindowIsMaximised(ctx) || runtime.WindowIsFullscreen(ctx):
+	case a.win.IsMaximised() || a.win.IsFullscreen():
 		// The unmaximised size isn't available, so the last one saved stays.
 		w.Maximised = true
 	default:
-		w.Width, w.Height = runtime.WindowGetSize(ctx)
+		w.Width, w.Height = a.win.Size()
 		w.Maximised = false
 	}
 	_ = config.Update(func(c *config.Config) error {
@@ -168,7 +197,7 @@ func (a *App) WowStatus() wow.Status {
 
 // BrowseWowFolder lets the user pick a WoW 1.x client folder. Returns "" if cancelled.
 func (a *App) BrowseWowFolder() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+	return a.openDirectory(dialogOptions{
 		Title:            "Select World of Warcraft 1.x client folder",
 		DefaultDirectory: a.cfg.WowPath,
 	})
@@ -216,7 +245,7 @@ func (a *App) LoadPrefs() string {
 	return string(a.cfg.Prefs)
 }
 
-// buildMoveMaps is Preferences › Build movement maps on compile (the frontend's buildMoveMaps pref, #173),
+// buildMoveMaps is Edit › Preferences › Compile and export › Build movement maps on compile (the frontend's buildMoveMaps pref, #173),
 // on unless saved off: a compile to the server then rebuilds the mmaps of the tiles it rebuilt.
 func (a *App) buildMoveMaps() bool {
 	a.cfgMu.Lock()
@@ -249,12 +278,16 @@ func (a *App) SavePrefs(prefs string) error {
 
 // Quit closes the application.
 func (a *App) Quit() {
-	runtime.Quit(a.ctx)
+	if a.app != nil {
+		a.saveToolWindows()
+		a.app.Quit()
+	}
 }
 
 // shutdown ends the session; its copies stay unless the editor quit through Quit, which drops them
 // first (EndRecovery), so closing the window on unsaved maps still leaves them to recover.
-func (a *App) shutdown(ctx context.Context) {
+func (a *App) shutdown() {
+	a.LeaveSession()
 	if a.rec != nil {
 		_ = a.rec.End()
 	}
@@ -269,7 +302,7 @@ func (a *App) VmangosPath() string {
 
 // BrowseVmangosFolder lets the user pick a VMaNGOS server folder. Returns "" if cancelled.
 func (a *App) BrowseVmangosFolder() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+	return a.openDirectory(dialogOptions{
 		Title:            "Select the VMaNGOS server folder",
 		DefaultDirectory: a.VmangosPath(),
 	})
@@ -319,8 +352,10 @@ func (a *App) serverAndData() (string, string, error) {
 	a.cfgMu.Lock()
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
-	if server == "" {
-		return "", "", errors.New("set the VMaNGOS server folder first (Preferences › VMaNGOS Server Folder)")
+	// An external database (#856) needs no server folder: server is then "" and the databases come
+	// from its mangosd.conf.
+	if server == "" && !externalOn() {
+		return "", "", errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}
 	dataDir, err := a.clientDataDir()
 	return server, dataDir, err
