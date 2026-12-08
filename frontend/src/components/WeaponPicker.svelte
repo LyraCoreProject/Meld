@@ -1,6 +1,7 @@
 <script lang="ts" module>
-	import { ListWeapons } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { EquipmentFor, ListWeapons } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
+	import type { SpawnFields } from '../lib/world/spawnEdits'
 
 	// The world database's holdable items, read once for the whole session (the Go side caches them
 	// too). The spawn fields use the list for the names of a spawn's items.
@@ -15,6 +16,15 @@
 
 	/** The equipment slots: creature_equip_template's item1, item2 and item3. */
 	export const SLOTS = ['Main hand', 'Off hand', 'Ranged'] as const
+
+	/** The change that puts item `entry` (0 for none) in slot `slot` of spawn `s`: the equipment template with those items, and its undo step's label. */
+	export async function equipChange(s: vmangos.WorldSpawn, slot: number, entry: number): Promise<{ vals: SpawnFields; label: string }> {
+		const items = [...(s.equipItems ?? [0, 0, 0])] as number[]
+		while (items.length < 3) items.push(0)
+		items[slot] = entry
+		const equipment = await EquipmentFor(items)
+		return { vals: { equipment, equipItems: items }, label: `${SLOTS[slot]} (${s.name})` }
+	}
 
 	/** The inventory types a slot takes. */
 	const SLOT_INV: Record<number, number[]> = {
@@ -71,8 +81,10 @@
 		selected: number
 		onpick: (entry: number) => void
 		onhover?: (w: vmangos.WeaponEntry | null) => void
+		/** Fills its parent's column, the grid taking the height left (#1025), instead of its own height. */
+		fill?: boolean
 	}
-	let { which, selected, onpick, onhover }: Props = $props()
+	let { which, selected, onpick, onhover, fill = false }: Props = $props()
 
 	let all = $state<vmangos.WeaponEntry[]>([])
 	let error = $state('')
@@ -142,7 +154,7 @@
 	const title = (w: vmangos.WeaponEntry) => `${w.name} (item ${w.entry})\n${weaponKind(w)}`
 </script>
 
-<div class="picker">
+<div class="picker" class:fill>
 	<div class="list">
 		<input type="search" placeholder="Search: a name (scimitar, buckler) or an item entry" bind:value={query} />
 		<div class="row">
@@ -249,6 +261,21 @@
 		border: 1px solid var(--border);
 		border-radius: 4px;
 		padding: 6px;
+	}
+	.picker.fill {
+		grid-template-rows: minmax(0, 1fr);
+		min-height: 240px;
+	}
+	.fill .list {
+		min-height: 0;
+	}
+	.fill .side .preview {
+		height: min(360px, calc(100% - 40px));
+	}
+	.fill .grid-wrap {
+		flex: 1;
+		min-height: 0;
+		height: auto;
 	}
 	.dim {
 		color: var(--text-dim);

@@ -9,6 +9,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	let s = ''
 	const CH = 0x8000
 	for (let i = 0; i < bytes.length; i += CH) {
+		// eslint-disable-next-line no-restricted-syntax -- apply takes any array-like, but its type says number[]
 		s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH) as unknown as number[])
 	}
 	return btoa(s)
@@ -30,6 +31,19 @@ export async function bytesToBase64Sliced(bytes: Uint8Array, pause: () => Promis
 		parts.push(bytesToBase64(bytes.subarray(i, i + slice)))
 	}
 	return parts.join('')
+}
+
+/**
+ * A Go `[]byte` field of a bound struct, from bytes: encoding/json sends and takes `[]byte` as a base64
+ * string, which Wails types as such. Use `fromWailsBytes` for such a field the other way.
+ */
+export function wailsBytes(bytes: Uint8Array): string {
+	return bytesToBase64(bytes)
+}
+
+/** The bytes of a Go `[]byte` field read from the bridge (a base64 string, see `wailsBytes`). */
+export function fromWailsBytes(v: string): Uint8Array {
+	return base64ToBytes(v)
 }
 
 export function base64ToBytes(b64: string): Uint8Array {

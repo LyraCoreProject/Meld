@@ -1,9 +1,9 @@
 import * as THREE from 'three'
-import { BrowseWowFolder, LiquidTypes, SetWowPath, WowStatus } from '../../../wailsjs/go/main/App'
+import { BrowseWowFolder, LiquidTypes, SetWowPath, WowStatus } from '../wails/App'
 import { setLiquidTypes } from '../water/liquids'
-import { EventsOn } from '../../../wailsjs/runtime/runtime'
+import { EventsOn } from '../wails/runtime'
 import { hasBackend } from '../io/backend'
-import { logFile, wow } from '../state/editor.svelte'
+import { logFile, setStatus, wow } from '../state/editor.svelte'
 import { beginLoad, endLoad } from './loadProgress'
 import { textureFrom } from './textureReply'
 import { parseCollision, parseMesh, type CollisionReply } from './meshReply'
@@ -159,13 +159,17 @@ export interface WowLiquid {
 	indices: Uint32Array
 }
 
-type StatusLike = { path: string; loaded: boolean; error: string; files: number; archives: number }
+type StatusLike = { path: string; loaded: boolean; error: string; files: number; archives: number; build?: number; version?: string; buildWarning?: string }
 
 export function applyStatus(s: StatusLike) {
 	wow.path = s.path
 	wow.loaded = s.loaded
 	wow.error = s.error
 	wow.files = s.files
+	wow.build = s.build ?? 0
+	wow.version = s.version ?? ''
+	// A client build Meld doesn't know reads as 1.12.1 (#1063): say so once each time it loads.
+	if (s.loaded && s.buildWarning) setStatus(s.buildWarning, 10000)
 	wow.loading = false
 	lists.clear()
 	wow.revision++
@@ -211,6 +215,15 @@ export async function clearWowFolder(): Promise<void> {
 
 const lists = new Map<string, Promise<string[]>>()
 
+/**
+ * Reads the client's lists again, as after a client change, for a write that added files to it (an
+ * import from another client, #858): the asset browser and the catalog list them afresh.
+ */
+export function refreshAssetLists() {
+	lists.clear()
+	wow.revision++
+}
+
 /** The client's paths of a kind, read once a client (`sheen`: the tilesets' `_s` twins, #336). */
 export function listAssets(kind: 'm2' | 'wmo' | 'tileset' | 'sheen'): Promise<string[]> {
 	let p = lists.get(kind)
@@ -224,13 +237,29 @@ export function listAssets(kind: 'm2' | 'wmo' | 'tileset' | 'sheen'): Promise<st
 }
 
 /**
+ * A path of the client assets are imported from (#858, `wow/otherClient.svelte.ts`) starts with
+ * `@<id>:`, the id standing for that client's folder: it is fetched from `/wowx/*`, and its textures
+ * and its thumbnails are cached apart from the current client's under the same path. No client path
+ * starts with `@`.
+ */
+const OTHER_PATH = /^@[0-9a-z]+:/
+
+/** `path` as a path of the other client whose id is `id`. */
+export function otherPath(id: string, path: string): string {
+	return `@${id}:${path}`
+}
+
+/**
  * The server URL for a client path. A model path may carry a query after '?' (a spawn's look, see
  * `spawnType`), which goes to the server as it is.
  */
 const url = (endpoint: string, path: string) => {
+	const other = OTHER_PATH.exec(path)
+	const root = other ? '/wowx' : '/wow'
+	if (other) path = path.slice(other[0].length)
 	const q = path.indexOf('?')
-	if (q < 0) return `/wow/${endpoint}?path=${encodeURIComponent(path)}`
-	return `/wow/${endpoint}?path=${encodeURIComponent(path.slice(0, q))}&${path.slice(q + 1)}`
+	if (q < 0) return `${root}/${endpoint}?path=${encodeURIComponent(path)}`
+	return `${root}/${endpoint}?path=${encodeURIComponent(path.slice(0, q))}&${path.slice(q + 1)}`
 }
 
 async function fetchBinary(endpoint: string, path: string): Promise<ArrayBuffer> {
@@ -374,6 +403,48 @@ export function releaseTexture(path: string): boolean {
 	return true
 }
 
+/** Those told when the files of cached textures were replaced (`onTexturesReplaced`). */
+const replacedListeners = new Set<(keys: ReadonlySet<string>) => void>()
+
+/**
+ * Calls `fn` with the keys (lower-case paths) of the cached textures whose files a write replaced
+ * (#928), once the cache has forgotten them: what holds one outside a model's material (particles,
+ * liquids, a far WMO's layers) asks `loadTexture` again for the new copy. Returns the unsubscribe.
+ */
+export function onTexturesReplaced(fn: (keys: ReadonlySet<string>) => void): () => void {
+	replacedListeners.add(fn)
+	return () => replacedListeners.delete(fn)
+}
+
+/**
+ * Forgets the cached textures of `keys` (lower-case paths) whose files a write replaced (#922), so the
+ * next `loadTexture` reads them again, and tells `onTexturesReplaced`'s listeners. What already maps
+ * one keeps drawing it: the returned function frees the old ones, once the holders had time to load
+ * the new copy (one still drawn after that is only uploaded again by three).
+ */
+export function forgetTextures(keys: Iterable<string>): () => void {
+	const old: Promise<THREE.Texture>[] = []
+	const gone = new Set<string>()
+	for (const key of keys) {
+		const p = textureCache.get(key)
+		if (!p) continue
+		textureCache.delete(key)
+		gone.add(key)
+		old.push(p)
+	}
+	if (gone.size) for (const fn of replacedListeners) fn(gone)
+	return () => {
+		for (const p of old)
+			p.then(
+				(t) => {
+					cachedTextures.delete(t)
+					t.dispose()
+				},
+				() => {},
+			)
+	}
+}
+
 /** How many client textures are cached for models alone, and how many for anything else (for tests and probes). */
 export function cachedTextureCounts(): { models: number; pinned: number } {
 	let pinned = 0
@@ -395,7 +466,7 @@ export function isCachedTexture(t: THREE.Texture): boolean {
  * headless probe page (SwiftShader) took about 1 s an icon behind the viewport's frames, and only
  * 6 ms on the CPU (#233). The image is the same to within resampling (a mean of 2 levels in 255).
  */
-export async function texturePreview(path: string, size = 64): Promise<string> {
+export async function texturePreview(path: string, size = 64, lossless = false): Promise<string> {
 	const img = await fetchImage(path)
 	const src = document.createElement('canvas')
 	src.width = img.width
@@ -403,15 +474,31 @@ export async function texturePreview(path: string, size = 64): Promise<string> {
 	const ctx = src.getContext('2d', { willReadFrequently: true })!
 	const data = new ImageData(img.width, img.height)
 	data.data.set(img.pixels)
-	// Previews ignore alpha (tilesets often store specular there).
-	for (let i = 3; i < data.data.length; i += 4) data.data[i] = 255
+	// Previews ignore alpha (tilesets often store specular there), except a lossless one: an icon keeps its transparent corners.
+	if (!lossless) for (let i = 3; i < data.data.length; i += 4) data.data[i] = 255
 	ctx.putImageData(data, 0, 0)
 	const out = document.createElement('canvas')
 	out.width = out.height = size
 	out.getContext('2d', { willReadFrequently: true })!.drawImage(src, 0, 0, size, size)
-	return out.toDataURL('image/jpeg', 0.85)
+	return lossless ? out.toDataURL('image/png') : out.toDataURL('image/jpeg', 0.85)
 }
 
 export async function fetchMesh(path: string): Promise<WowMesh> {
-	return parseMesh(await fetchBinary('model', path))
+	const mesh = parseMesh(await fetchBinary('model', path))
+	const other = OTHER_PATH.exec(path)
+	if (other) {
+		// The other client's model maps the other client's textures.
+		const tag = (t: string) => (t ? other[0] + t : t)
+		for (const g of mesh.groups) g.texture = tag(g.texture)
+		const emitters = (list: MeshEmitter[]) => {
+			for (const e of list) {
+				e.texture = tag(e.texture)
+				if (e.geometry) e.geometry = tag(e.geometry)
+				if (e.children) emitters(e.children)
+			}
+		}
+		emitters(mesh.emitters)
+		for (const r of mesh.ribbons) r.texture = tag(r.texture)
+	}
+	return mesh
 }

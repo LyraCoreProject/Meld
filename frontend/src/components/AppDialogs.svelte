@@ -1,10 +1,4 @@
-<script module lang="ts">
-	/** The manual (docs/MANUAL.md in the project's repository), which Help › Manual opens in the browser. */
-	export const MANUAL_URL = 'https://github.com/Coldensjo/Meld/blob/main/docs/MANUAL.md'
-</script>
-
 <script lang="ts">
-	import { BrowserOpenURL } from '../../wailsjs/runtime/runtime'
 	import Modal from './Modal.svelte'
 	import GameLoginDialog from './GameLoginDialog.svelte'
 	import LyraCoreDialog from './LyraCoreDialog.svelte'
@@ -13,10 +7,12 @@
 	import MapPropertiesDialog from './MapPropertiesDialog.svelte'
 	import GroundEffectsDialog from './GroundEffectsDialog.svelte'
 	import PortalsDialog from './PortalsDialog.svelte'
+	import GraveyardsDialog from './GraveyardsDialog.svelte'
 	import ZonesDialog from './ZonesDialog.svelte'
 	import WorldMapDialog from './WorldMapDialog.svelte'
 	import LightsDialog from './LightsDialog.svelte'
 	import BrushStackDialog from './BrushStackDialog.svelte'
+	import BiomesDialog from './BiomesDialog.svelte'
 	import TextureLooksDialog from './TextureLooksDialog.svelte'
 	import SpawnRulesDialog from './SpawnRulesDialog.svelte'
 	import HeightmapImportDialog from './HeightmapImportDialog.svelte'
@@ -25,17 +21,20 @@
 	import ErodeDialog from './ErodeDialog.svelte'
 	import SmoothAreaDialog from './SmoothAreaDialog.svelte'
 	import HotkeyManager from './HotkeyManager.svelte'
-	import WeaponPicker, { SLOTS } from './WeaponPicker.svelte'
-	import { EquipmentFor } from '../../wailsjs/go/main/App'
+	import PreferencesDialog from './PreferencesDialog.svelte'
+	import OtherClientDialog from './OtherClientDialog.svelte'
+	import HostSessionDialog from './HostSessionDialog.svelte'
+	import JoinSessionDialog from './JoinSessionDialog.svelte'
+	import ChangesDialog from './ChangesDialog.svelte'
+	import WeaponPicker, { equipChange, SLOTS } from './WeaponPicker.svelte'
 	import { setStatus } from '../lib/state/editor.svelte'
 	import { appLog, clearLog, docs, editor, prefs, ui } from '../lib/state/editor.svelte'
 	import { engineRef } from '../lib/state/engineRef'
-	import { hasBackend } from '../lib/io/backend'
-	import { saveSpawns } from '../lib/io/compile'
-	import { compileAndLaunch, launchGame } from '../lib/io/game'
+	import { regionSpawnEdits, saveSpawns } from '../lib/io/compile'
+	import { compileAndLaunch, enableSoap, launchGame } from '../lib/io/game'
+	import { connectExternal, databaseLabel } from '../lib/io/external'
 	import { revertMap } from '../lib/io/mapio'
 	import { saveAndPublish } from '../lib/io/publish'
-	import { openWowRegion } from '../lib/io/region'
 	/** Keeps the Log window scrolled to its newest line while it is open. */
 	function stickToEnd(el: HTMLElement) {
 		const toEnd = () => (el.scrollTop = el.scrollHeight)
@@ -50,11 +49,22 @@
 		void navigator.clipboard?.writeText(text)
 	}
 	import { quitNow } from '../lib/io/session'
+	import { endSessionAndClose, shared } from '../lib/session/shared.svelte'
 	import { answerConfirm } from '../lib/state/confirm'
 	import { APP_VERSION } from '../lib/version'
 	import { keysOf, shortcutSections } from '../lib/ui/commands'
+	import { texName as textureName } from '../lib/wow/texName'
 
 	const close = () => (ui.dialog = null)
+	/** Opens the Changes window (#959) from a write's dialog, which it goes back to when closed. */
+	const reviewChanges = () => {
+		ui.changesBack = ui.dialog
+		ui.dialog = 'changes'
+	}
+	const closeChanges = () => {
+		ui.dialog = ui.changesBack
+		ui.changesBack = null
+	}
 
 	/** The spawn the weapon dialog is for, in the active map. */
 	const weaponSpawn = $derived.by(() => {
@@ -68,13 +78,10 @@
 		const s = weaponSpawn
 		const engine = engineRef.current
 		if (!p || !s || !engine) return close()
-		const items = [...(s.equipItems ?? [0, 0, 0])] as number[]
-		while (items.length < 3) items.push(0)
-		items[p.slot] = entry
 		close()
 		try {
-			const equipment = await EquipmentFor(items)
-			await engine.editSpawn(p.key, { equipment, equipItems: items }, `${SLOTS[p.slot]} (${s.name})`)
+			const { vals, label } = await equipChange(s, p.slot, entry)
+			await engine.editSpawn(p.key, vals, label)
 		} catch (err) {
 			setStatus(`Equipping failed: ${err}`, 8000)
 		}
@@ -83,14 +90,13 @@
 	// The texture dialog's choices: palette indices.
 	let texFrom = $state(0)
 	let texTo = $state(1)
-	const textureName = (p: string) => (p.startsWith('#') ? p : p.slice(p.lastIndexOf('\\') + 1).replace(/\.blp$/i, ''))
 
 	/** The help window's sections: a title and short paragraphs each (Help › Help…, F1). */
 	const HELP: Array<[string, string[]]> = $derived([
 		[
 			'Getting started',
 			[
-				'Preferences › WoW client folder points Meld at your 1.12 client. Its doodads, buildings and tileset textures then fill the asset browser along the bottom; nothing is copied out of it.',
+				`Edit › Preferences (${keysOf('preferences')}), on its Folders page, points Meld at your 1.12 client. Its doodads, buildings and tileset textures then fill the asset browser along the bottom; nothing is copied out of it. The other settings you set once (the theme, interface size, autosave, camera feel, tablet and game window) are there too.`,
 				`File › New World (${keysOf('newMap')}) makes a world of a few tiles from a preset, and File › Open Part of Azeroth opens a square of tiles of a continent with its ground, textures, models and water.`,
 				`Save (${keysOf('save')}) writes a .wmap file; for a map made for the client it also offers Publish, which writes the tiles into the client and builds the server's files. A part of Azeroth goes back into the game with File › Compile to Client (its tiles in the client's patch), Compile to Server (the server's map data, built from those tiles) or Compile All (both); Launch asks first when the open region has edits the client lacks.`,
 			],
@@ -129,10 +135,9 @@
 {#if ui.dialog === 'about'}
 	<Modal title="About Meld" onclose={close}>
 		<div class="about">
-			<div class="logo">⛰</div>
 			<div>
 				<p class="name">Meld <span>v{APP_VERSION}</span></p>
-				<p>A 3D world editor for building WoW-style landscapes: sculpt terrain, paint textures, shape water and roads, and place doodads and buildings.</p>
+				<p>A world editor for building World of Warcraft: sculpt terrain, paint textures, shape water and roads, and place doodads and buildings.</p>
 				<p class="dim">Built with Wails (Go), Svelte 5 and Three.js.</p>
 				<p class="dim">
 					Models and textures are read at runtime from your own World of Warcraft 1.12 client. No game assets are included with or distributed by this application. World of Warcraft is a trademark of Blizzard Entertainment, Inc.;
@@ -152,9 +157,7 @@
 				<p class="help">{text}</p>
 			{/each}
 		{/each}
-		<p class="dim">The manual has every tool, menu and format in full.</p>
 		{#snippet actions()}
-			<button onclick={() => (hasBackend() ? BrowserOpenURL(MANUAL_URL) : window.open(MANUAL_URL, '_blank', 'noopener'))}>Open the manual</button>
 			<button onclick={() => (ui.dialog = 'shortcuts')}>Keyboard shortcuts</button>
 			<button class="active" onclick={close}>Close</button>
 		{/snippet}
@@ -165,7 +168,7 @@
 			{#each appLog.lines as l, i (i)}
 				<div><span class="time">{l.time}</span>{l.text}</div>
 			{:else}
-				<p class="dim">Nothing yet. Status messages, the progress of exports and (with Preferences › Log file loading) every file read from the client appear here.</p>
+				<p class="dim">Nothing yet. Status messages, the progress of exports and (with Log file loading, below or in Edit › Preferences) every file read from the client appear here.</p>
 			{/each}
 		</div>
 		{#snippet actions()}
@@ -207,6 +210,34 @@
 			>
 		{/snippet}
 	</Modal>
+{:else if ui.dialog === 'closeSession'}
+	{@const tab = docs.tabs.find((t) => t.id === ui.closeDocId)}
+	{@const others = shared.peers.length - 1}
+	{@const dirty = engineRef.current?.isDirty(ui.closeDocId) ?? false}
+	{@const guest = shared.role === 'guest'}
+	<Modal title={guest ? 'Leave the session?' : 'End the session?'} width={400} onclose={close}>
+		<p>
+			{#if guest}
+				“{tab?.name ?? 'This map'}” is the session's map, and its sync stops with the tab. Closing it leaves the session{dirty ? ', and its unsaved changes are lost' : ''}; join again to get the host's map back.
+			{:else}
+				“{tab?.name ?? 'This map'}” is the map you share in the session. Closing it ends the session{others > 0 ? ` for the ${others === 1 ? 'member' : `${others} members`} in it` : ''}{dirty
+					? ', and its unsaved changes are lost'
+					: ''}.
+			{/if}
+		</p>
+		{#snippet actions()}
+			<button onclick={close}>Cancel</button>
+			<button
+				class="danger"
+				data-end-session
+				onclick={() => {
+					const id = ui.closeDocId
+					close()
+					endSessionAndClose(id).catch((err) => setStatus(`${guest ? 'Leaving' : 'Ending'} the session failed: ${err}`, 8000))
+				}}>{guest ? 'Leave the session and close' : 'End the session and close'}</button
+			>
+		{/snippet}
+	</Modal>
 {:else if ui.dialog === 'revert'}
 	<Modal title="Revert to saved" width={380} onclose={close}>
 		<p>Discard the unsaved changes to “{editor.mapName}” and reload it from {editor.filePath}? This can't be undone.</p>
@@ -223,13 +254,16 @@
 		{/snippet}
 	</Modal>
 {:else if ui.dialog === 'saveSpawns'}
+	{@const kept = engineRef.current ? regionSpawnEdits(engineRef.current).kept.length : 0}
 	<Modal title="Save spawns to the world database" width={400} onclose={close}>
 		<p>
-			Write {ui.spawnChanges}
-			{ui.spawnChanges === 1 ? 'change' : 'changes'} to the creatures and game objects of {editor.region} into the server's world database?
+			Write {ui.spawnChanges - kept}
+			{ui.spawnChanges - kept === 1 ? 'change' : 'changes'} to the creatures and game objects of {editor.region} into the server's world database?
 		</p>
+		{#if kept}<p class="dim">{kept} {kept === 1 ? 'edit is' : 'edits are'} left out (unticked in Review changes…) and will still wait after the save.</p>{/if}
 		<p class="dim">The world database keeps no undo. The SQL that is run is kept in the user cache folder (Meld/spawn-sql). Restart the world server to see the changes in the game.</p>
 		{#snippet actions()}
+			<button title="List each spawn the save adds, changes or deletes, with its SQL" onclick={reviewChanges}>Review changes…</button>
 			<button onclick={close}>Cancel</button>
 			<button
 				class="active"
@@ -241,6 +275,8 @@
 			>
 		{/snippet}
 	</Modal>
+{:else if ui.dialog === 'changes'}
+	<ChangesDialog onclose={closeChanges} closeLabel={ui.changesBack ? 'Back' : 'Close'} />
 {:else if ui.dialog === 'compileBeforeLaunch'}
 	<Modal title="Edits not in the game yet" width={420} onclose={close}>
 		<p>{ui.uncompiledRegion} has edits to its ground, textures, models or water that the client doesn't have yet, so the game would show it as it was.</p>
@@ -263,11 +299,66 @@
 			>
 		{/snippet}
 	</Modal>
+{:else if ui.dialog === 'soapOff'}
+	<Modal title="Turn on the server's SOAP console?" width={440} onclose={close}>
+		<p>Play here moves the character through the world server's SOAP console, which is off in its mangosd.conf.</p>
+		<p class="dim">
+			Turn on writes <code>SOAP.Enabled = 1</code> into mangosd.conf (nothing else in the file changes) and restarts the world server, which kicks everyone in the game. Enter the world again afterwards, then use Play here.
+		</p>
+		{#snippet actions()}
+			<button onclick={close}>Cancel</button>
+			<button
+				class="active"
+				onclick={() => {
+					close()
+					void enableSoap()
+				}}>Turn On and Restart</button
+			>
+		{/snippet}
+	</Modal>
+{:else if ui.dialog === 'externalDb' && ui.externalDbPending}
+	{@const db = ui.externalDbPending}
+	<Modal
+		title="Connect to an external database?"
+		width={480}
+		onclose={() => {
+			ui.externalDbPending = null
+			close()
+		}}
+	>
+		<p class="warn">Edits change a live server's data at once: every save in the database editors and every spawn saved goes straight into that server's database.</p>
+		<p>Meld will use the databases of <code>{db.conf}</code>:</p>
+		<ul>
+			<li>World: <b>{databaseLabel(db.world)}</b></li>
+			{#if db.characters.name}<li>Characters: {databaseLabel(db.characters)}</li>{/if}
+			{#if db.login.name}<li>Login: {databaseLabel(db.login)}</li>{/if}
+		</ul>
+		<p class="dim">
+			Until you disconnect, Compile to Server, Publish, the server controls, Play here, the flight routes and account and character changes are off, since they write into the local server folder or drive the local server. The
+			connection lasts until Meld closes, and is asked again next time.
+		</p>
+		{#snippet actions()}
+			<button
+				onclick={() => {
+					ui.externalDbPending = null
+					close()
+				}}>Cancel</button
+			>
+			<button
+				class="active"
+				onclick={() => {
+					close()
+					void connectExternal(engineRef.current)
+				}}>Connect</button
+			>
+		{/snippet}
+	</Modal>
 {:else if ui.dialog === 'publish'}
 	<Modal title="Publish to the server" width={400} onclose={close}>
 		<p>Publishing rebuilds this map for the server and the client. It writes the map into your WoW client's patch, then extracts this map again for the server (well under a minute).</p>
 		<p class="warn">Meld closes and starts nothing: close World of Warcraft and stop the world server, and the publish goes on once they have stopped. Start them again afterwards.</p>
 		{#snippet actions()}
+			<button title="List the client files and database rows the publish writes" onclick={reviewChanges}>Review changes…</button>
 			<button onclick={close}>Cancel</button>
 			<button
 				class="active"
@@ -319,10 +410,14 @@
 	<WorldMapDialog onclose={close} />
 {:else if ui.dialog === 'portals'}
 	<PortalsDialog onclose={close} />
+{:else if ui.dialog === 'graveyards'}
+	<GraveyardsDialog onclose={close} />
 {:else if ui.dialog === 'lights'}
 	<LightsDialog onclose={close} />
 {:else if ui.dialog === 'stack'}
 	<BrushStackDialog onclose={close} />
+{:else if ui.dialog === 'biomes'}
+	<BiomesDialog onclose={close} />
 {:else if ui.dialog === 'looks'}
 	<TextureLooksDialog onclose={close} />
 {:else if ui.dialog === 'spawnRules'}
@@ -363,6 +458,14 @@
 	<ProjectDialog onclose={close} />
 {:else if ui.dialog === 'folderSetup'}
 	<FolderSetupDialog onclose={close} />
+{:else if ui.dialog === 'preferences'}
+	<PreferencesDialog onclose={close} />
+{:else if ui.dialog === 'otherClient'}
+	<OtherClientDialog onclose={close} />
+{:else if ui.dialog === 'hostSession'}
+	<HostSessionDialog onclose={close} />
+{:else if ui.dialog === 'joinSession'}
+	<JoinSessionDialog onclose={close} />
 {/if}
 
 <!-- Over every other dialog and editor, so it can ask for the one that is open (#581). -->
@@ -388,11 +491,6 @@
 		display: flex;
 		gap: 14px;
 	}
-	.logo {
-		font-size: 40px;
-		line-height: 1;
-		color: var(--accent-text);
-	}
 	.name {
 		margin-top: 0;
 		font-size: 16px;
@@ -406,6 +504,9 @@
 	.dim {
 		color: var(--text-dim);
 		font-size: 12px;
+	}
+	.warn {
+		color: var(--danger-text);
 	}
 	h3 {
 		margin-top: 12px;

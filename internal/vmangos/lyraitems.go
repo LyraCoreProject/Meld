@@ -382,12 +382,12 @@ func ListLyraItemDisplays(realm *lyracore.Realm, dataDir string) ([]ItemDisplayE
 	if err != nil {
 		return nil, err
 	}
-	t, err := parseDBC(b)
+	t, err := parseTable(b, dbcItemDisplay)
 	if err != nil {
 		return nil, err
 	}
-	if t.fields < itemDisplayFields-1 {
-		return nil, fmt.Errorf("ItemDisplayInfo.dbc has too few fields")
+	if t.fields < t.l.columns-1 {
+		return nil, fmt.Errorf("ItemDisplayInfo.dbc has %d fields, not 1.12's %d", t.fields, t.l.columns)
 	}
 	var rows []batchRow
 	err = table.Each(func(r *stdb.Row) error {

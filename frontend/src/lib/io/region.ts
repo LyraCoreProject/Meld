@@ -1,6 +1,6 @@
 // Blocks of the client's tiles: opening a region or a building, its spawns, growing it, Teleport to
 // destination, the world view and Edit Here, and Restore the Client's Paint.
-import { LoadBuildingMap, LoadBaseRegionPaint, LoadRegion, LoadSpawns, MapEntries } from '../../../wailsjs/go/main/App'
+import { LoadBuildingMap, LoadBaseRegionEffects, LoadBaseRegionPaint, LoadRegion, LoadSpawns, MapEntries } from '../wails/App'
 import { guarded } from './backend'
 import type { Engine } from '../engine/Engine'
 import type { MapDocument, RegionRef } from '../engine/MapDocument'
@@ -11,21 +11,24 @@ import { base64ToFloats } from './base64'
 import { ALPHA_BYTES, tilePaint } from './tileImport'
 import { CHUNK_CELLS } from '../terrain/chunkPaint'
 import { CHUNK_IMPASSABLE } from '../terrain/chunkFlags'
+import { clientChunkKey, type ClientEffects } from '../world/groundEffects'
 import { TILE_CELLS, TILE_CHUNKS } from '../wow/format'
 import { tileKey } from './mapTiles'
 import { blockAround, blockHolds, spotTile } from '../world/teleport'
 import type { TriggerDestination } from '../world/areaTriggers'
-import { vmangos } from '../../../wailsjs/go/models'
+import { vmangos } from '../wails/models'
 import { regionUncompiled } from './compile'
+import { isGuestMap, moveSessionMap } from '../session/shared.svelte'
 
 /**
  * Reads a region's creatures and game objects from the server's world database into its document.
  * A failure (no server folder, the database not running) only costs the spawns, not the region.
+ * Spawns placed while it read (and not saved) stay, with their undo steps (#1083).
  */
 async function loadSpawns(engine: Engine, d: MapDocument, mapName: string, x: number, y: number, size: number) {
 	try {
 		const spawns = await LoadSpawns(mapName, x, y, size)
-		engine.setSpawns(d, spawns)
+		engine.setSpawns(d, spawns, true)
 		setStatus(`Loaded ${spawns.length} creatures and game objects from the server.`, 8000)
 	} catch (err) {
 		console.warn('spawns not loaded', err)
@@ -39,9 +42,35 @@ export function reloadSpawns(engine: Engine) {
 	const b = editor.regionBlock
 	if (!b || !editor.regionMap) return
 	const d = engine.activeDocument()
+	// A guest's session map holds the host's spawns (#1020); its own server's would replace them for everyone.
+	if (isGuestMap(d.id)) {
+		setStatus("The session's spawns are the host's: they are not read from your server", 6000)
+		return
+	}
 	engine.setSpawnsError(d, '')
 	setStatus('Loading creatures and game objects from the server…')
 	void loadSpawns(engine, d, editor.regionMap, b.x, b.y, b.size)
+}
+
+/** The open regions with spawn edits not yet saved to the database: a switch of database waits for them (#856). */
+export function unsavedSpawnRegions(engine: Engine): string[] {
+	// A guest's session map holds the host's spawns, which the host saves (#1020).
+	return engine.documents.filter((d) => d.meta.region && !isGuestMap(d.id) && d.spawnLayer.editCount() > 0).map((d) => d.meta.mapName)
+}
+
+/**
+ * Reads every open region's spawns again from the database now in use, after a switch to or from an
+ * external one (#856). Each is emptied first, so a region whose read fails shows none rather than
+ * the other database's.
+ */
+export function reloadAllSpawns(engine: Engine) {
+	for (const d of engine.documents) {
+		const r = d.meta.region
+		// A guest's session map keeps the host's spawns (#1020).
+		if (!r || isGuestMap(d.id)) continue
+		engine.setSpawns(d, [])
+		void loadSpawns(engine, d, r.mapName, r.x, r.y, r.size)
+	}
 }
 
 /** Opens a square block of the client's tiles in a new tab (or switches to it if it's open). */
@@ -131,7 +160,7 @@ async function regionViewPaint(view: vmangos.RegionView) {
 }
 
 /**
- * Terrain › Restore the Client's Paint (#645): puts the active region's paint, in the selected area or
+ * Paint › Restore the Client's Paint (#645): puts the active region's paint, in the selected area or
  * everywhere, back to the client's own as its tiles have it without Meld's patch, as one undo step.
  * Compiles before #526 left the patch's chunks at half the alpha resolution, which a region read from
  * the patch keeps for good; after this, the next compile writes the client's alpha maps there again.
@@ -149,6 +178,43 @@ export function restoreClientPaint(engine: Engine) {
 		if (engine.activeDocumentId() !== id) return
 		setStatus(engine.restoreClientPaint(paint), 8000)
 	})
+}
+
+/**
+ * Each chunk's own ground effect per texture in a block's chunks (a region view's, or
+ * LoadBaseRegionEffects'), by its chunk on the client's map, for the tufts where the map has no choice
+ * of its own (#1033). The chunks go over `into`'s, when given, and the rest of `into` stays.
+ */
+function clientEffects(x: number, y: number, chunks: vmangos.ChunkView[], into?: ClientEffects | null): ClientEffects {
+	const out: ClientEffects = new Map(into ?? [])
+	for (const c of chunks) {
+		const own: Record<string, number> = {}
+		for (const l of c.layers ?? []) {
+			const key = l.texture.toLowerCase()
+			if (!(key in own)) own[key] = l.effect
+		}
+		out.set(clientChunkKey(x * TILE_CHUNKS + c.indexX, y * TILE_CHUNKS + c.indexY), own)
+	}
+	return out
+}
+
+/**
+ * Reads the ground effects of region `d`'s chunks as the client has them without Meld's patch, the
+ * ones its compile keeps (#1056), into its tufts: a region opened from a file has none of its own, and
+ * one opened from the client read them from Meld's patch, which a compile before #1033 left with each
+ * texture's usual effect. A tile only the patch has keeps what it had; without a client, nothing changes.
+ */
+export async function loadClientEffects(engine: Engine, d: MapDocument) {
+	const r = d.meta.region
+	if (!r || r.wmoOnly) return
+	try {
+		const chunks = await LoadBaseRegionEffects(r.mapName, r.x, r.y, r.size)
+		// The tab may have closed, or become another block, while the client was read.
+		if (d.meta.region !== r || !engine.documents.includes(d)) return
+		d.clientEffects = clientEffects(r.x, r.y, chunks, d.clientEffects)
+	} catch (err) {
+		console.warn("the client chunks' own ground effects not read", err)
+	}
 }
 
 /** Opens a block read from the client (LoadRegion, LoadBuildingMap) in a new tab, then its spawns. */
@@ -202,6 +268,8 @@ async function openRegionView(engine: Engine, view: vmangos.RegionView) {
 		setStatus(`${mapName} ${x}_${y} ${size}×${size} is already open.`)
 		return
 	}
+	d.clientEffects = clientEffects(x, y, view.chunks)
+	void loadClientEffects(engine, d)
 	const notes = paint.dropped ? [`${paint.dropped} extra layers left out (a chunk takes four)`] : []
 	setStatus(
 		view.wmoOnly
@@ -242,14 +310,21 @@ export async function extendRegion(engine: Engine, side: Side) {
 	target.x += (block.x - grown.x) * shift
 	target.z += (block.y - grown.y) * shift
 	const view = { yaw: c.yaw, pitch: c.pitch, distance: c.distance }
-	return openWowRegion(engine, mapName, grown.x, grown.y, grown.size).then(() => {
-		if (engine.activeDocumentId() === oldId) return
-		engine.closeDocument(oldId)
-		c.target.copy(target)
-		c.yaw = view.yaw
-		c.pitch = view.pitch
-		c.distance = view.distance
-	})
+	const open = () =>
+		openWowRegion(engine, mapName, grown.x, grown.y, grown.size).then(() => {
+			if (engine.activeDocumentId() === oldId) return
+			engine.closeDocument(oldId)
+			c.target.copy(target)
+			c.yaw = view.yaw
+			c.pitch = view.pitch
+			c.distance = view.distance
+		})
+	// A shared session's map: the sync follows the bigger block's tab and the guests get it (#1012).
+	try {
+		await moveSessionMap(oldId, open)
+	} catch (err) {
+		setStatus(`The region could not grow: ${err instanceof Error ? err.message : err}.`, 8000)
+	}
 }
 
 /** The side of the block Edit Here opens from a world view, in tiles (#15). */
@@ -284,14 +359,20 @@ export function openWorldView(engine: Engine, mapName?: string, at?: { x: number
 /**
  * File › Edit Here (#15): from a world view, opens the block of up to WORLD_EDIT_BLOCK tiles a side
  * around the camera's target in a region tab (or switches to it), with the camera where it was. The
- * world view stays open in its tab.
+ * world view stays open in its tab. From a region with the world around it (View › World Around the
+ * Block) and the camera past its block, it does the same for the block there (the owner's choice of
+ * 2026-10-30: nothing happens on its own when the camera leaves the block); the region stays open in
+ * its tab, edits and all.
  */
 export function editWorldHere(engine: Engine) {
 	return guarded('Edit here', async () => {
-		const mapName = engine.activeWorld()
-		const have = engine.worldTiles()
+		const world = engine.activeWorld()
+		const region = world ? null : engine.activeRegion()
+		const around = region && !region.wmoOnly ? engine.surroundTiles() : null
+		const mapName = world ?? (around ? region!.mapName : null)
+		const have = engine.worldTiles() ?? around
 		if (!mapName || !have) {
-			setStatus('Edit Here opens a block of a world view (File › World View).', 6000)
+			setStatus('Edit Here opens a block of a world view (File › World View), or of the world around a region (View › World Around the Block).', 6000)
 			return
 		}
 		// Editing the client's maps needs a project (#48), as the Start dialog's Open does.
@@ -302,9 +383,18 @@ export function editWorldHere(engine: Engine) {
 		}
 		const shift = TILE_CELLS * CELL_SIZE
 		const c = engine.controller
+		// In the map's frame: a region's is its block corner's less.
 		const target = c.target.clone()
+		if (around) {
+			target.x += region!.x * shift
+			target.z += region!.y * shift
+		}
 		const view = { yaw: c.yaw, pitch: c.pitch, distance: c.distance }
 		const tile = { x: Math.floor(target.x / shift), y: Math.floor(target.z / shift) }
+		if (around && blockHolds(region!, tile)) {
+			setStatus("The camera is over this region's own block: fly past its edge, then Edit Here opens the block there.", 6000)
+			return
+		}
 		const block = blockAround(tile, have, WORLD_EDIT_BLOCK)
 		if (!block) {
 			setStatus(`${mapName} has no tile at ${tile.x}_${tile.y} to edit.`, 6000)

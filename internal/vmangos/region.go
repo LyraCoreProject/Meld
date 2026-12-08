@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -90,6 +91,10 @@ type RegionEdit struct {
 	// Headers are the zones, impassable flags, holes and baked shadows of the block's chunks, by block
 	// chunk index. Chunks not listed keep the client's, and so do the fields a header leaves unset.
 	Headers []HeaderSpec `json:"headers"`
+	// Skip names tiles ("x_y") the author unticked in the Changes window (#960): RegionChanges leaves
+	// their files out, so the patch keeps its copies and the edits stay pending for the next compile.
+	// The map-wide files (WDT, WDL) are always written.
+	Skip []string `json:"skip,omitempty"`
 }
 
 // RegionPaint is a painted chunk of a region: its index in the block (rows of 16*Size chunks), its
@@ -100,6 +105,9 @@ type RegionPaint struct {
 	Weights  string   `json:"weights"`
 	// Effects is the GroundEffectTexture ID per texture (0 for none, or the tile's own); optional.
 	Effects []uint32 `json:"effects,omitempty"`
+	// OwnEffects says, per texture, that its effect is only the texture's usual one, not the map's
+	// choice, so a chunk that has the texture in the client keeps its own effect for it (#1033); optional.
+	OwnEffects []bool `json:"ownEffects,omitempty"`
 	// Flags is each texture's look flags (animation, overbright), or -1 to keep the tile's own; optional.
 	Flags []int `json:"flags,omitempty"`
 	// NoEffect is one entry per cell row, a bit per cell set where no ground effect doodads grow;
@@ -161,12 +169,16 @@ func DecodeHeights(s string) ([]float32, error) {
 }
 
 // chunkPaint is a chunk's layers from the bridge's textures, effects and weights, with the per-cell
-// predominant layer the game grows the effects on and the cells it grows none on.
-func chunkPaint(textures []string, effects []uint32, flags []int, noEffect []int, weights []byte, perSide int) adt.ChunkPaint {
+// predominant layer the game grows the effects on and the cells it grows none on. ownEffects (nil
+// for none) marks the layers that keep the chunk's own effect for their texture (adt.Layer.OwnEffect).
+func chunkPaint(textures []string, effects []uint32, ownEffects []bool, flags []int, noEffect []int, weights []byte, perSide int) adt.ChunkPaint {
 	layers := adt.LayersFromWeights(textures, weights, perSide)
 	for k := range layers {
 		if k < len(effects) {
 			layers[k].Effect = effects[k]
+		}
+		if k < len(ownEffects) {
+			layers[k].OwnEffect = ownEffects[k]
 		}
 		if k < len(flags) && flags[k] >= 0 {
 			f := uint32(flags[k]) & adt.LayerLookFlags
@@ -271,51 +283,95 @@ func ReadRegion(dataDir, mapName string, x, y, size int) (*RegionView, error) {
 // and a region read from the patch keeps them so. The view has Chunks and Alpha only, in ReadRegion's
 // order; a WMO-only map, or a tile only Meld's patch has (a new map), is an error.
 func ReadBaseRegionPaint(dataDir, mapName string, x, y, size int) (*RegionView, error) {
-	if err := checkRegion(x, y, size); err != nil {
+	view := &RegionView{MapName: mapName, X: x, Y: y, Size: size, Chunks: []ChunkView{}, Objects: []ObjectView{}, Liquids: []adt.Liquid{}}
+	err := eachBaseTile(dataDir, mapName, x, y, size, false, func(i, j int, terrain *adt.Terrain, textures *adt.Textures) {
+		for k, c := range terrain.Chunks {
+			cv := ChunkView{IndexX: c.IndexX + i*adt.ChunksPerTile, IndexY: c.IndexY + j*adt.ChunksPerTile, AreaID: c.AreaID}
+			for l, layer := range textures.Chunks[k].Layers {
+				cv.Layers = append(cv.Layers, LayerView{Texture: layer.Texture, Effect: layer.Effect})
+				if l > 0 {
+					view.Alpha = append(view.Alpha, textures.Chunks[k].Alpha[l-1]...)
+				}
+			}
+			view.Chunks = append(view.Chunks, cv)
+		}
+	})
+	if err != nil {
 		return nil, err
+	}
+	return view, nil
+}
+
+// ReadBaseRegionEffects reads the texture layers of the block's chunks as the client has them without
+// Meld's patch, for the ground effect each chunk's own layers give a texture: the effect a compile keeps
+// for a layer that has no choice of the map (adt.Layer.OwnEffect, #1056). Each chunk has its index
+// across the block and its layers (texture and effect) only. A tile only Meld's patch has (a new map)
+// is left out, and a WMO-only map has no chunks.
+func ReadBaseRegionEffects(dataDir, mapName string, x, y, size int) ([]ChunkView, error) {
+	chunks := []ChunkView{}
+	err := eachBaseTile(dataDir, mapName, x, y, size, true, func(i, j int, terrain *adt.Terrain, textures *adt.Textures) {
+		for k, c := range terrain.Chunks {
+			cv := ChunkView{IndexX: c.IndexX + i*adt.ChunksPerTile, IndexY: c.IndexY + j*adt.ChunksPerTile}
+			for _, layer := range textures.Chunks[k].Layers {
+				cv.Layers = append(cv.Layers, LayerView{Texture: layer.Texture, Effect: layer.Effect})
+			}
+			chunks = append(chunks, cv)
+		}
+	})
+	if errors.Is(err, errNoGround) {
+		return chunks, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return chunks, nil
+}
+
+// errNoGround is eachBaseTile's error for a WMO-only map.
+var errNoGround = errors.New("a single building with no ground to paint")
+
+// eachBaseTile parses the terrain and texture layers of each of the block's tiles as the client has
+// them without Meld's patch, row by row as ReadRegion orders them, and hands each to fn with its place
+// (i, j) in the block. A tile only Meld's patch has is an error, or skipped with skipMissing.
+func eachBaseTile(dataDir, mapName string, x, y, size int, skipMissing bool, fn func(i, j int, terrain *adt.Terrain, textures *adt.Textures)) error {
+	if err := checkRegion(x, y, size); err != nil {
+		return err
 	}
 	set, err := mpq.OpenDataDir(dataDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer set.Close()
 	wdt, err := set.ReadFile(fmt.Sprintf(`World\Maps\%s\%s.wdt`, mapName, mapName))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !wdtHasTiles(wdt) {
-		return nil, fmt.Errorf("%s is a single building with no ground to paint", mapName)
+		return fmt.Errorf("%s is %w", mapName, errNoGround)
 	}
 	bigAlpha := adt.ReadBigAlpha(wdt)
-	view := &RegionView{MapName: mapName, X: x, Y: y, Size: size, Chunks: []ChunkView{}, Objects: []ObjectView{}, Liquids: []adt.Liquid{}}
 	for j := 0; j < size; j++ {
 		for i := 0; i < size; i++ {
 			tx, ty := x+i, y+j
 			root, err := readUnpatched(set, adt.TilePath(mapName, tx, ty, ""))
 			if err != nil {
-				return nil, fmt.Errorf("tile %d_%d is not in the client without Meld's patch: %w", tx, ty, err)
+				if skipMissing && errors.Is(err, mpq.ErrNotFound) {
+					continue
+				}
+				return fmt.Errorf("tile %d_%d is not in the client without Meld's patch: %w", tx, ty, err)
 			}
 			terrain, err := adt.ParseTerrain(root)
 			if err != nil {
-				return nil, fmt.Errorf("tile %d_%d: %w", tx, ty, err)
+				return fmt.Errorf("tile %d_%d: %w", tx, ty, err)
 			}
 			textures, err := adt.ParseTextures(root, bigAlpha, terrain)
 			if err != nil {
-				return nil, fmt.Errorf("tile %d_%d: %w", tx, ty, err)
+				return fmt.Errorf("tile %d_%d: %w", tx, ty, err)
 			}
-			for k, c := range terrain.Chunks {
-				cv := ChunkView{IndexX: c.IndexX + i*adt.ChunksPerTile, IndexY: c.IndexY + j*adt.ChunksPerTile, AreaID: c.AreaID}
-				for l, layer := range textures.Chunks[k].Layers {
-					cv.Layers = append(cv.Layers, LayerView{Texture: layer.Texture, Effect: layer.Effect})
-					if l > 0 {
-						view.Alpha = append(view.Alpha, textures.Chunks[k].Alpha[l-1]...)
-					}
-				}
-				view.Chunks = append(view.Chunks, cv)
-			}
+			fn(i, j, terrain, textures)
 		}
 	}
-	return view, nil
+	return nil
 }
 
 // objectView converts a placement in a file to the block's coordinates (the block starts at tile
@@ -484,6 +540,8 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 		// client's own: an earlier compile may have moved, deleted or added models there.
 		patched map[uint32]adt.Placement
 		change  adt.Changes
+		// own says root is the client's tile without Meld's patch, not one only the patch has.
+		own bool
 	}
 	tiles := make([]tileEdit, e.Size*e.Size)
 	// owners is the block's tiles that list each model, by ID: a model whose bounds cross a tile border
@@ -509,7 +567,7 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 			if err != nil {
 				return nil, fmt.Errorf("tile %d_%d: %w", tx, ty, err)
 			}
-			t := tileEdit{name: name, root: root, orig: map[uint32]adt.Placement{}}
+			t := tileEdit{name: name, root: root, orig: map[uint32]adt.Placement{}, own: own}
 			if own && patchHolds(set, name) {
 				b, err := set.ReadFile(name)
 				if err != nil {
@@ -517,7 +575,7 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 				}
 				ps, err := adt.ParsePlacements(b)
 				if err != nil {
-					return nil, fmt.Errorf("tile %d_%d in %s: %w", tx, ty, setPatchName(set), err)
+					return nil, fmt.Errorf("tile %d_%d in %s: %w", tx, ty, set.PatchName(), err)
 				}
 				t.patched = map[uint32]adt.Placement{}
 				for _, p := range ps {
@@ -748,7 +806,7 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 		gx, gy := p.Chunk%perRow, p.Chunk/perRow
 		k := (gy/ChunksPerTileSide)*e.Size + gx/ChunksPerTileSide
 		local := (gy%ChunksPerTileSide)*ChunksPerTileSide + gx%ChunksPerTileSide
-		paint := chunkPaint(p.Textures, p.Effects, p.Flags, p.NoEffect, weights, perSide)
+		paint := chunkPaint(p.Textures, p.Effects, p.OwnEffects, p.Flags, p.NoEffect, weights, perSide)
 		if own[k] == nil {
 			if own[k], err = ownTextures(tiles[k].root, bigAlpha); err != nil {
 				return nil, fmt.Errorf("tile %d_%d: %w", e.X+k%e.Size, e.Y+k/e.Size, err)
@@ -811,6 +869,8 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 		}
 	}
 	files := make([]mpq.File, 0, len(tiles))
+	// moved is the block's tiles whose heights the save changes, whose far horizon it redraws.
+	moved := make([]bool, len(tiles))
 	for k := range tiles {
 		t := &tiles[k]
 		i, j := k%e.Size, k/e.Size
@@ -818,9 +878,15 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 		if err != nil {
 			return nil, err
 		}
+		moved[k] = heightsMoved(t.root, patched)
 		rewritten, err := adt.Rewrite(patched, t.change)
 		if err != nil {
 			return nil, fmt.Errorf("tile %d_%d: %w", e.X+i, e.Y+j, err)
+		}
+		// Rewrite lays every chunk out anew, so a tile whose models, paint, headers and liquids the save
+		// leaves as they are keeps its own bytes, and an untouched one equals the client's (#990).
+		if same, err := adt.Rewrite(patched, adt.Changes{TileX: e.X + i, TileY: e.Y + j}); err == nil && bytes.Equal(same, rewritten) {
+			rewritten = patched
 		}
 		files = append(files, mpq.File{Name: t.name, Data: rewritten})
 	}
@@ -852,20 +918,55 @@ func BuildRegion(dataDir string, e RegionEdit) ([]mpq.File, error) {
 			files = append(files, mpq.File{Name: b.name, Data: root})
 		}
 	}
-	// The far horizon follows the new heights. A map without a WDL is left without one.
+	// The far horizon follows the new heights. A tile of the client's whose heights the save leaves as
+	// they are gets the client's own horizon back (#990), and the WDL is written only when the block's
+	// horizon differs from the one the client reads now. A map without a WDL is left without one.
 	if b, err := set.ReadFile(wdlPath(e.MapName)); err == nil {
 		horizon, err := ParseWDL(b)
 		if err != nil {
 			return nil, err
 		}
+		var base map[int]*WDLTile
+		if ub, err := readUnpatched(set, wdlPath(e.MapName)); err == nil {
+			base, _ = ParseWDL(ub)
+		}
+		redrawn := false
 		for j := 0; j < e.Size; j++ {
 			for i := 0; i < e.Size; i++ {
-				horizon[(e.Y+j)*MapTiles+e.X+i] = WDLTileOf(heights[j*tileCells*side+i*tileCells:], side)
+				k, key := j*e.Size+i, (e.Y+j)*MapTiles+e.X+i
+				t := base[key]
+				if moved[k] || !tiles[k].own || t == nil {
+					t = WDLTileOf(heights[j*tileCells*side+i*tileCells:], side)
+				}
+				if was := horizon[key]; was == nil || *was != *t {
+					horizon[key] = t
+					redrawn = true
+				}
 			}
 		}
-		files = append(files, mpq.File{Name: wdlPath(e.MapName), Data: BuildWDL(horizon)})
+		if redrawn {
+			files = append(files, mpq.File{Name: wdlPath(e.MapName), Data: BuildWDL(horizon)})
+		}
 	}
 	return files, nil
+}
+
+// heightsMoved says whether tile b's heights differ from those of a, the tile it was built from.
+func heightsMoved(a, b []byte) bool {
+	ta, err := adt.ParseTerrain(a)
+	if err != nil {
+		return true
+	}
+	tb, err := adt.ParseTerrain(b)
+	if err != nil || len(ta.Chunks) != len(tb.Chunks) {
+		return true
+	}
+	for i := range ta.Chunks {
+		if ta.Chunks[i].Heights != tb.Chunks[i].Heights {
+			return true
+		}
+	}
+	return false
 }
 
 // ownTextures is a tile's texture layers and alpha maps by chunk index (y*16 + x), as ReadRegion's
@@ -982,6 +1083,10 @@ type RegionResult struct {
 	// Waiting says the written files wait for the game to close, which holds the patch open on
 	// Windows: Meld never closes it (#661).
 	Waiting bool `json:"waiting"`
+	// List names the files that differ, each with its reason (RegionPending only, #959).
+	List []FileChange `json:"list"`
+	// Skipped names the changed tiles ("x_y") RegionEdit.Skip left out of the write (#960).
+	Skipped []string `json:"skipped"`
 }
 
 // ClientMapID is the ID of the map the client's Map.dbc gives the folder name (case-insensitive); ok is
@@ -1017,7 +1122,30 @@ func fileTileName(name string) string {
 	return parts[len(parts)-2] + "_" + parts[len(parts)-1]
 }
 
-// RegionChanges builds the edited block's files and keeps those that differ from the patch's copies.
+// skipTiles leaves out of files the tiles skip names ("x_y"), and names those it left out.
+func skipTiles(files []mpq.File, skip []string) ([]mpq.File, []string) {
+	if len(skip) == 0 {
+		return files, nil
+	}
+	left := make(map[string]bool, len(skip))
+	for _, t := range skip {
+		left[t] = true
+	}
+	kept := files[:0:0]
+	var skipped []string
+	for _, f := range files {
+		if t := fileTileName(f.Name); t != "" && left[t] {
+			skipped = append(skipped, t)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, skipped
+}
+
+// RegionChanges builds the edited block's files and keeps those that differ from the patch's copies,
+// less those the patch lacks that the client already reads as they are (an untouched tile, #990) and
+// the tiles e.Skip leaves out.
 func RegionChanges(dataDir string, e RegionEdit) ([]mpq.File, RegionResult, error) {
 	res := RegionResult{Tiles: e.Size * e.Size}
 	files, err := BuildRegion(dataDir, e)
@@ -1028,6 +1156,10 @@ func RegionChanges(dataDir string, e RegionEdit) ([]mpq.File, RegionResult, erro
 	if err != nil {
 		return nil, res, err
 	}
+	if changed, err = leaveClientCopies(dataDir, changed); err != nil {
+		return nil, res, err
+	}
+	changed, res.Skipped = skipTiles(changed, e.Skip)
 	for _, f := range changed {
 		if fileTileName(f.Name) == "" {
 			continue
@@ -1057,4 +1189,28 @@ func RegionChanges(dataDir string, e RegionEdit) ([]mpq.File, RegionResult, erro
 		}
 	}
 	return changed, res, nil
+}
+
+// leaveClientCopies drops the files Meld's patch lacks that equal the copy the client reads now: a tile
+// the save rebuilt from the client's own without a change would otherwise go into the patch, and Launch
+// would count the block as edited (#214). A file the patch holds stays, as ChangedFiles kept it.
+func leaveClientCopies(dataDir string, files []mpq.File) ([]mpq.File, error) {
+	if len(files) == 0 {
+		return files, nil
+	}
+	set, err := mpq.OpenDataDir(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer set.Close()
+	kept := files[:0:0]
+	for _, f := range files {
+		if !patchHolds(set, f.Name) {
+			if have, err := set.ReadFile(f.Name); err == nil && bytes.Equal(have, f.Data) {
+				continue
+			}
+		}
+		kept = append(kept, f)
+	}
+	return kept, nil
 }

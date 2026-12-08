@@ -1,5 +1,5 @@
 // Drags write the editor's reactive state at most once a frame, not on every pointer move (#448): a model dragged by the Select tool reaches the Inspector's copy (editor.selected) at the next frame, an area drag reaches editor.selection then, a dragged path point reaches editor.paths on release, the Sculpt vertex slope slider records its undo step at most every 100 ms and once more when it rests,, a paint stroke over a full chunk says so once, not every tick, and the viewport hint of a gizmo or brush-size drag is published once a frame (#621).
-// touches: frontend/src/lib/tools/ObjectTools.ts, frontend/src/lib/tools/PathTool.ts, frontend/src/lib/tools/TerrainTools.ts, frontend/src/lib/engine/TransformGizmo.ts, frontend/src/lib/state/editor.svelte.ts
+// touches: frontend/src/lib/tools/SelectTool.ts, frontend/src/lib/tools/PlaceTool.ts, frontend/src/lib/tools/PathTool.ts, frontend/src/lib/tools/BrushTool.ts, frontend/src/lib/tools/SculptTool.ts, frontend/src/lib/engine/TransformGizmo.ts, frontend/src/lib/state/editor.svelte.ts
 const e = P.e
 const { editor, ui } = await P.state()
 e.newDocument(256, 'flat', 0, 'Probe')
@@ -97,13 +97,13 @@ const hv0 = ui.historyVersion
 const corner = () => e.terrain.heightAt(128 + 8, 128)
 const c0 = corner()
 const F = 30
-const sculpt = e.tools.sculpt
+const sculpt = e.debug.tools.sculpt
 let follows = true
 let last = c0
 const t0 = performance.now()
 for (let i = 1; i <= F; i++) {
 	editor.vertexAngle = i
-	sculpt.frame(e.ctx, null)
+	sculpt.frame(e.debug.ctx, null)
 	if (corner() === last) follows = false
 	last = corner()
 }
@@ -118,7 +118,7 @@ await P.frames(1)
 const slopeUndone = corner() - c0
 out.slope = { changes: F, loopMs: Math.round(loopMs), bumpsMoving, bumps: slopeBumps, steps: slopeSteps, tilted: +tilted.toFixed(2), undone: +slopeUndone.toFixed(2), follows }
 const slopeOk = follows && slopeSteps === 1 && bumpsMoving <= 1 + loopMs / 100 && slopeBumps === bumpsMoving + 1 && Math.abs(tilted) > 0.1 && Math.abs(slopeUndone) < 1e-4
-e.tools.sculpt.vertexAction(e.ctx, 'clear')
+e.debug.tools.sculpt.vertexAction(e.debug.ctx, 'clear')
 
 // A paint stroke over a chunk that already has four textures says so once, not every tick.
 editor.tool = 'paint'
@@ -132,15 +132,15 @@ for (let i = 0; i < 4; i++) {
 }
 editor.paintLayer = slots[4]
 ui.status = 'probe'
-const tool = e.tools.paint
+const tool = e.debug.tools.paint
 const hit = new V3(124, h0, 120)
-tool.onDown(e.ctx, hit)
-tool.tick(e.ctx, 0.05, hit)
+tool.onDown(e.debug.ctx, hit)
+tool.tick(e.debug.ctx, 0.05, hit)
 const first = ui.status
 ui.status = 'probe'
-for (let i = 0; i < 10; i++) tool.tick(e.ctx, 0.05, hit)
+for (let i = 0; i < 10; i++) tool.tick(e.debug.ctx, 0.05, hit)
 const later = ui.status
-tool.onUp(e.ctx)
+tool.onUp(e.debug.ctx)
 await P.frames(1)
 out.chunkFull = { first: first.slice(0, 30), later }
 const fullOk = first.startsWith('Not painted') && later === 'probe'

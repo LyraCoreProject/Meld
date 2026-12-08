@@ -1,12 +1,20 @@
 import * as THREE from 'three'
+import { characterItems, levelAction } from '../io/gameCharacter'
 import { editor, setStatus, ui, type ContextItem } from '../state/editor.svelte'
 import type { MapDocument } from './MapDocument'
-import type { vmangos } from '../../../wailsjs/go/models'
-import { NextCreatureGUID, NextObjectGUID, NextPoolEntry, ObjectModel, SpawnLook, SpawnTeleports } from '../../../wailsjs/go/main/App'
+import type { vmangos } from '../wails/models'
+import { NextCreatureGUID, NextObjectGUID, NextPoolEntry, ObjectModel, SpawnLook, SpawnTeleports } from '../wails/App'
 import type { SpawnBrushEntry } from '../tools/spawnBrush'
 import type { TriggerDestination } from '../world/areaTriggers'
+import type { SpawnIds } from '../world/clipSpawns'
 import { spawnType } from '../world/spawnInfo'
+import { inLane } from '../world/ObjectLayer'
+import type { SpawnFloors } from '../session/spawns'
+import { isGuestMap } from '../session/shared.svelte'
+import { copyCreatureRow, copyObjectRow, layerTemplates, lookFromRows, type SpawnTemplates } from '../session/spawnTemplates'
+import { pageColumn } from '../world/objectFields'
 import { copyItems } from '../ui/copyId'
+import { firstKeyOf, pressed } from '../ui/commands'
 import { spawnKey, spawnOrientation, spawnRotation } from '../world/SpawnLayer'
 import { creatureOf, follows, joinChanges, leaveChanges, slotFieldsAt, slotPosition, type SpawnChange } from '../world/formations'
 import { joinMotherChanges, joinPoolChanges, leavePoolChanges, newPoolFields } from '../world/pools'
@@ -14,6 +22,9 @@ import { creatureTemplateOf, newCreatureSpawn, newObjectSpawn, selectSpawn, spaw
 
 /** The most Teleport items a spawn's menu lists (#308); a boss with many blink spots would fill the screen. */
 const MAX_TELEPORT_ITEMS = 10
+
+/** Why a guest can't place template `name` (#1050): its session map has no spawn of it to copy. */
+const notOnSessionMap = (name: string) => `No ${name} is on the session's map to copy; a guest places only what the host's spawns use.`
 
 /** The two guid ranges of the world database: `creature.guid` and `gameobject.guid`. */
 export type SpawnKind = 'creature' | 'object'
@@ -74,9 +85,47 @@ export class SpawnActions {
 
 	constructor(private host: SpawnHost) {}
 
-	/** Takes the next free guid of `kind`, at least `dbNext` (the database's next one, or 0 once known). */
+	/** In a shared session (#1020), new guids and pool entries are the numbers equal to `lane` modulo `lanes`; outside one, lane 0 of 1. */
+	private lane = 0
+	private lanes = 1
+
+	/**
+	 * Makes new guids and pool entries in lane `lane` of `lanes` (#1020: a shared session's member, as the
+	 * object ids are, `ObjectLayer.setLane`), from at least `floors` (a guest's: the host's next ones, so it
+	 * reads no database of its own; the host gives none and reads its own). Lane 0 of 1 ends it.
+	 */
+	setLane(lane: number, lanes: number, floors?: SpawnFloors) {
+		this.lane = lane
+		this.lanes = Math.max(1, lanes)
+		if (!floors) return
+		const at = (n: number) => (Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1)
+		this.next.creature = Math.max(this.next.creature, at(floors.creature))
+		this.next.object = Math.max(this.next.object, at(floors.object))
+		this.nextPool = Math.max(this.nextPool, at(floors.pool))
+	}
+
+	/**
+	 * The next creature guid, game object guid and pool entry this Meld would give (the host's, sent to a
+	 * guest that joins a shared session, #1020): above the world database's next ones (read once; left out
+	 * when the database can't be read) and every spawn of the open tabs.
+	 */
+	async floors(): Promise<SpawnFloors> {
+		const read = (p: () => Promise<number>) => p().catch(() => 0)
+		const [creature, object, pool] = await Promise.all([read(() => this.dbGuid('creature')), read(() => this.dbGuid('object')), this.nextPool ? 0 : read(NextPoolEntry)])
+		this.next.creature = Math.max(this.next.creature, creature)
+		this.next.object = Math.max(this.next.object, object)
+		this.nextPool = Math.max(this.nextPool, pool)
+		const docs = this.host.documents
+		return {
+			creature: nextFreeGuid(docs, 'creature', Math.max(1, this.next.creature)),
+			object: nextFreeGuid(docs, 'object', Math.max(1, this.next.object)),
+			pool: nextFreePoolEntry(docs, Math.max(1, this.nextPool)),
+		}
+	}
+
+	/** Takes the next free guid of `kind` in this Meld's lane, at least `dbNext` (the database's next one, or 0 once known). */
 	private takeGuid(kind: SpawnKind, dbNext: number): number {
-		const guid = nextFreeGuid(this.host.documents, kind, Math.max(this.next[kind], dbNext))
+		const guid = inLane(nextFreeGuid(this.host.documents, kind, Math.max(this.next[kind], dbNext)), this.lane, this.lanes)
 		this.next[kind] = guid + 1
 		return guid
 	}
@@ -85,6 +134,31 @@ export class SpawnActions {
 	private dbGuid(kind: SpawnKind): Promise<number> {
 		if (this.next[kind]) return Promise.resolve(0)
 		return kind === 'object' ? NextObjectGUID() : NextCreatureGUID()
+	}
+
+	/** The pool entry the next pool an area paste makes gets; 0 until the world database has been asked. */
+	private nextPool = 0
+
+	/**
+	 * The ids an area paste of spawns takes (#964), once the world database's next guids (and pool
+	 * entry, with `pools`) are known: guids as placed spawns get them, above every one of the database
+	 * and the open tabs, so a paste never shares a guid with the spawns it was copied from; pool entries
+	 * the same way, 0 once they run past 65535.
+	 */
+	async pasteIds(needs: { creatures: number; objects: number; pools: boolean }): Promise<SpawnIds> {
+		const [creature, object, pool] = await Promise.all([needs.creatures ? this.dbGuid('creature') : 0, needs.objects ? this.dbGuid('object') : 0, needs.pools && !this.nextPool ? NextPoolEntry() : 0])
+		this.next.creature = Math.max(this.next.creature, creature)
+		this.next.object = Math.max(this.next.object, object)
+		this.nextPool = Math.max(this.nextPool, pool)
+		return {
+			guid: (kind) => this.takeGuid(kind, 0),
+			pool: () => {
+				const entry = inLane(nextFreePoolEntry(this.host.documents, this.nextPool), this.lane, this.lanes)
+				if (entry > 65535) return 0
+				this.nextPool = entry + 1
+				return entry
+			},
+		}
 	}
 
 	/** Moves the camera to a spawn, in the active region's coordinates. */
@@ -255,7 +329,8 @@ export class SpawnActions {
 
 	/**
 	 * Changes fields of the active region's spawn `key` as one undoable step. A creature whose
-	 * display, equipment or pose changes is dressed again by the Go side first.
+	 * display, equipment or pose changes is dressed again by the Go side first (on a guest's session
+	 * map, from the map's rows).
 	 */
 	async editSpawn(key: string, vals: SpawnFields, label: string) {
 		const d = this.host.doc
@@ -263,7 +338,9 @@ export class SpawnActions {
 		if (!s) return
 		let full: SpawnFields
 		try {
-			full = await withLook(s, vals)
+			// A guest's session map dresses it from the map's own rows (#1087): the guest may have no server.
+			const rows = isGuestMap(d.id) ? d.spawnLayer.spawns : null
+			full = await withLook(s, vals, rows ? (display, equipment, stand, emote, sheath) => lookFromRows(rows, s.entry, display, equipment, stand, emote, sheath) : undefined)
 		} catch (err) {
 			setStatus(`Could not dress the spawn: ${err}`, 8000)
 			return
@@ -274,8 +351,19 @@ export class SpawnActions {
 		if (cmd) d.history.push(cmd)
 	}
 
-	/** The spawn brush's look for a template: its result, or null while it is read (asked for then). */
+	/**
+	 * The templates of the active tab's rows when it is a guest's session map (#1050), which a new spawn
+	 * there copies instead of reading a world database the guest may not have; null on any other tab.
+	 */
+	private guestTemplates(): SpawnTemplates | null {
+		const d = this.host.doc
+		return isGuestMap(d.id) ? layerTemplates(d.spawnLayer) : null
+	}
+
+	/** The spawn brush's look for a template: its result, or null while it is read (asked for then). On a guest's session map, the look of the map's row of that entry; null when it has none. */
 	brushLook(e: SpawnBrushEntry): vmangos.LookResult | null {
+		const guest = this.guestTemplates()
+		if (guest) return guest.creatureLook.get(e.entry) ?? null
 		const key = `${e.display}|${e.equipment}`
 		if (this.brushLooks.has(key)) return this.brushLooks.get(key) ?? null
 		this.brushLooks.set(key, null)
@@ -294,6 +382,15 @@ export class SpawnActions {
 	 * (the brush can't await), hence `guidReading`.
 	 */
 	brushCreature(e: SpawnBrushEntry, x: number, y: number, z: number, orientation: number): vmangos.WorldSpawn | null {
+		const guest = this.guestTemplates()
+		if (guest) {
+			const row = guest.creatureRow.get(e.entry)
+			if (!row) {
+				setStatus(notOnSessionMap(e.name), 4000)
+				return null
+			}
+			return copyCreatureRow(row, this.takeGuid('creature', 0), x, y, z, orientation)
+		}
 		const look = this.brushLook(e)
 		if (!this.next.creature) {
 			if (!this.guidReading) {
@@ -317,6 +414,14 @@ export class SpawnActions {
 
 	/** Spawns a game object template at a point, facing the camera (or turned `rotY`), as one undo step. */
 	placeObject(t: vmangos.ObjectTemplate, at: THREE.Vector3, rotY?: number) {
+		const guest = this.guestTemplates()
+		if (guest) {
+			const row = guest.objectRow.get(t.entry)
+			return this.place(t.name, async () => {
+				if (!row) throw new Error(notOnSessionMap(t.name))
+				return copyObjectRow(row, this.takeGuid('object', 0), at.x, at.y, at.z, this.facing(at, rotY))
+			})
+		}
 		return this.place(t.name, async () => {
 			const guid = this.takeGuid('object', await this.dbGuid('object'))
 			return newObjectSpawn(t, guid, at.x, at.y, at.z, this.facing(at, rotY))
@@ -326,9 +431,18 @@ export class SpawnActions {
 	/**
 	 * Spawns creature template `t` at `at` in the active region, facing the camera (or turned `rotY`),
 	 * as one undoable step, and selects it. Its guid is above every creature guid of the world database
-	 * and of every open region, so creatures placed in different tabs never share one.
+	 * and of every open region, so creatures placed in different tabs never share one. On a guest's
+	 * session map (#1050) it copies the map's row of that entry, its look included, and reads no database.
 	 */
 	placeCreature(t: vmangos.CreatureTemplate, at: THREE.Vector3, rotY?: number) {
+		const guest = this.guestTemplates()
+		if (guest) {
+			const row = guest.creatureRow.get(t.entry)
+			return this.place(t.name, async () => {
+				if (!row) throw new Error(notOnSessionMap(t.name))
+				return copyCreatureRow(row, this.takeGuid('creature', 0), at.x, at.y, at.z, this.facing(at, rotY))
+			})
+		}
 		return this.place(t.name, async () => {
 			const [dbNext, look] = await Promise.all([this.dbGuid('creature'), SpawnLook(t.display, t.equipment, 0, 0, 1)])
 			return newCreatureSpawn(t, this.takeGuid('creature', dbNext), at.x, at.y, at.z, this.facing(at, rotY), look)
@@ -357,9 +471,10 @@ export class SpawnActions {
 	 * Brings the spawns of creature template `entry` in every open region up to date after the
 	 * template was saved (`was` its values before): name, level, faction and the like, and for a spawn
 	 * showing the template's display or equipment rather than its own, the new ones. The database
-	 * already has this, so it is not a spawn edit to save, nor an undo step.
+	 * already has this, so it is not a spawn edit to save, nor an undo step. Tab `skipDoc` is left alone:
+	 * a guest's session map, whose rows are the host's (#1051).
 	 */
-	async applyCreatureTemplate(entry: number, now: Record<string, string>, was: Record<string, string>) {
+	async applyCreatureTemplate(entry: number, now: Record<string, string>, was: Record<string, string>, skipDoc = 0) {
 		const t = creatureTemplateOf(entry, now)
 		const old = creatureTemplateOf(entry, was)
 		const info: Partial<vmangos.WorldSpawn> = {
@@ -374,14 +489,16 @@ export class SpawnActions {
 		}
 		const looks = new Map<string, Promise<vmangos.LookResult>>()
 		for (const d of this.host.documents) {
+			if (skipDoc && d.id === skipDoc) continue
 			const layer = d.spawnLayer
 			let touched = false
 			for (const s of layer.spawns.slice()) {
 				if (s.kind === 'object' || s.entry !== entry) continue
 				const vals: Partial<vmangos.WorldSpawn> = { ...info }
-				const ownDisplay = s.display !== old.display
+				// A display or equipment of the spawn's own (creature_addon's, or chosen in the Inspector, #985) stays.
+				const ownDisplay = s.ownDisplay
 				const display = ownDisplay ? s.display : t.display
-				const equipment = s.equipment === old.equipment ? t.equipment : s.equipment
+				const equipment = s.ownEquipment ? s.equipment : t.equipment
 				if (display !== s.display || equipment !== s.equipment || (!ownDisplay && t.scale !== old.scale)) {
 					const key = [display, equipment, s.standState, s.emoteState, s.sheathState].join('|')
 					let p = looks.get(key)
@@ -407,9 +524,10 @@ export class SpawnActions {
 	/**
 	 * Brings the spawns of game object template `entry` in every open region up to date after the
 	 * template was saved (`was` its values before): name, type, and the model and size of its display.
-	 * As with applyCreatureTemplate, the database has this already, so it is no edit and no undo step.
+	 * As with applyCreatureTemplate, the database has this already, so it is no edit and no undo step,
+	 * and tab `skipDoc` is left alone.
 	 */
-	async applyObjectTemplate(entry: number, now: Record<string, string>, was: Record<string, string>) {
+	async applyObjectTemplate(entry: number, now: Record<string, string>, was: Record<string, string>, skipDoc = 0) {
 		const n = (v: Record<string, string>, col: string) => Number(v[col]) || 0
 		const display = n(now, 'displayId')
 		const vals: Partial<vmangos.WorldSpawn> = { name: now.name ?? '', type: n(now, 'type'), display, scale: n(now, 'size') || 1 }
@@ -421,6 +539,7 @@ export class SpawnActions {
 			}
 		}
 		for (const d of this.host.documents) {
+			if (skipDoc && d.id === skipDoc) continue
 			let touched = false
 			for (const s of d.spawnLayer.spawns.slice()) {
 				if (s.kind !== 'object' || s.entry !== entry) continue
@@ -445,10 +564,10 @@ export class SpawnActions {
 		return this.host.doc.spawnLayer.edits()
 	}
 
-	/** The world database now has the active region's spawn edits. */
-	markSpawnsSaved() {
+	/** The world database now has the active region's spawn edits, or those of the spawns `keys` names (#960). */
+	markSpawnsSaved(keys?: Iterable<string>) {
 		const layer = this.host.doc.spawnLayer
-		layer.markSaved()
+		layer.markSaved(keys)
 		syncSpawnUi(layer)
 	}
 
@@ -465,8 +584,13 @@ export class SpawnActions {
 		if (spawn.kind !== 'object') {
 			items.push({ label: 'Edit creature…', run: () => (ui.creatureEditor = { key, entry: spawn.entry }) })
 			items.push({ label: spawn.waypoints?.length ? 'Edit path' : 'Give it a path', run: () => this.editPath(key) })
+			// Set the Game Login character's level to the creature's (#962), through the server's console.
+			const level = levelAction(spawn.levelMin, spawn.levelMax)
+			if (level) items.push(...characterItems([level]))
 		} else {
 			items.push({ label: 'Edit object…', run: () => (ui.objectEditor = { key, entry: spawn.entry }) })
+			// A readable object (#139): straight to what it says.
+			if (pageColumn(spawn.type)) items.push({ label: 'Edit text…', run: () => (ui.objectEditor = { key, entry: spawn.entry, tab: 'text' }) })
 		}
 		items.push({ label: 'Focus', shortcut: 'F', run: () => this.focusSpawn(spawn) })
 		const type = spawnType(spawn)
@@ -482,7 +606,7 @@ export class SpawnActions {
 		// Copy id (#681): the template's entry and this placement's guid (none yet for a new spawn).
 		const ids = [{ what: `${kind} entry`, id: spawn.entry }, ...(spawn.guid > 0 ? [{ what: 'spawn guid', id: spawn.guid }] : [])]
 		items.push({ separator: true }, ...copyItems({ ids, name: spawn.name }))
-		items.push({ separator: true }, { label: 'Delete spawn', shortcut: 'Del', danger: true, run: () => this.deleteSelectedSpawn() })
+		items.push({ separator: true }, { label: 'Delete spawn', shortcut: firstKeyOf('deleteSelected'), danger: true, run: () => this.deleteSelectedSpawn() })
 		return { title, items }
 	}
 
@@ -538,26 +662,24 @@ export class SpawnActions {
 				ui.pathEdit = false
 				return true
 			}
-			if ((e.key === 'Delete' || e.key === 'Backspace') && editor.selectedWaypoint >= 0) {
+			if (pressed('deleteSelected', e) && editor.selectedWaypoint >= 0) {
 				this.deletePathPoint()
 				return true
 			}
 		}
-		switch (e.key) {
-			case 'r':
-			case 'R': {
-				const spin = THREE.MathUtils.degToRad(e.altKey ? 5 : 15) * (e.shiftKey ? -1 : 1)
-				const o = spawnOrientation(spawnRotation(sel.orientation) + spin)
-				void this.editSpawn(spawnKey(sel), { orientation: o }, `Turn ${sel.name}`)
-				return true
-			}
-			case 'Delete':
-			case 'Backspace':
-				this.deleteSelectedSpawn()
-				return true
-			case 'Escape':
-				selectSpawn(null)
-				return true
+		if (pressed('spin', e)) {
+			const spin = THREE.MathUtils.degToRad(e.altKey ? 5 : 15) * (e.shiftKey ? -1 : 1)
+			const o = spawnOrientation(spawnRotation(sel.orientation) + spin)
+			void this.editSpawn(spawnKey(sel), { orientation: o }, `Turn ${sel.name}`)
+			return true
+		}
+		if (pressed('deleteSelected', e)) {
+			this.deleteSelectedSpawn()
+			return true
+		}
+		if (pressed('escDeselect', e)) {
+			selectSpawn(null)
+			return true
 		}
 		return false
 	}

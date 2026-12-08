@@ -11,13 +11,23 @@ import (
 	"strings"
 	"sync"
 
-	"Meld/internal/clientpatch"
+	"Meld/internal/clientbuild"
 	"Meld/internal/mpq"
 	"Meld/internal/wow"
 )
 
-// PatchName is the VMaNGOS default; clientpatch.Name selects the archive for a client folder.
-const PatchName = clientpatch.Default
+// PatchName is the patch archive that map edits go into in a 1.12.1 client (and a 2.4.3 one). The
+// VMaNGOS tools read patch-3 through patch-9 for the server's map data, so it's the one the server
+// sees too. A 3.3.5a client ships its own patch-3.MPQ, so the name follows the client's build
+// (clientbuild.Build.PatchName, #1065): code that writes or reads the patch takes it from PatchPath or
+// mpq.Set.PatchName, never from this constant, which is the 1.12 name for the tests and the classic
+// extractor's check.
+const PatchName = "patch-3.MPQ"
+
+// PatchPath is the path of Meld's patch in the client Data folder dataDir, named by the client's build.
+func PatchPath(dataDir string) string {
+	return filepath.Join(dataDir, clientbuild.PatchFor(dataDir))
+}
 
 // IronforgeMarker is the file Ironforge's exports carry. Its patch is replaced by Meld's,
 // after a backup, since Meld takes over the same job.
@@ -46,21 +56,27 @@ func CheckServer(dir string) error {
 
 // patchMu serialises Meld's writes of a patch (#657): each rebuilds the patch from the one on disk
 // and renames the new one over it, so two at once (a Publish and the waiting files' watcher) would
-// drop the files of whichever renamed first.
+// drop the files of whichever renamed first. A write holds the patch's lock file too (lockPatch,
+// #1079), so a write from another process (meldtool's record writes) waits as well.
 var patchMu sync.Mutex
 
 // InstallPatch writes files as the client's patch archive in its Data folder. An archive that
-// Meld or Ironforge wrote is replaced (Ironforge's after a backup); any other archive is
-// left alone, since it may be the game's. Returns the archive's path. One write runs at a time.
+// Meld or Ironforge wrote is replaced (Ironforge's after a backup); any other patch-3 is
+// left alone, since it may be the game's. Returns the archive's path. One write runs at a time, in
+// this process and across processes.
 func InstallPatch(dataDir string, files []mpq.File) (string, error) {
-	patchMu.Lock()
-	defer patchMu.Unlock()
+	unlock, err := lockPatch(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	return installPatch(dataDir, files)
 }
 
-// installPatch is InstallPatch, for a caller holding patchMu.
-func installPatch(dataDir string, files []mpq.File) (string, error) {
-	target := filepath.Join(dataDir, clientpatch.Name(dataDir))
+// installPatch is InstallPatch, for a caller holding lockPatch. The files named in drop are left out of
+// the new patch (the Icons tool's Delete, #717).
+func installPatch(dataDir string, files []mpq.File, drop ...string) (string, error) {
+	target := PatchPath(dataDir)
 	// A patch the game has open can't be replaced: say so before anything is backed up or written.
 	if err := checkFree(target); err != nil {
 		return "", err
@@ -72,31 +88,32 @@ func installPatch(dataDir string, files []mpq.File) (string, error) {
 	var keep []mpq.Entry
 	if _, err := os.Stat(target); err == nil {
 		if old, err = mpq.Open(target); err != nil {
-			return "", fmt.Errorf("cannot read %s: %w", clientpatch.Name(dataDir), err)
+			return "", fmt.Errorf("cannot read %s: %w", filepath.Base(target), err)
 		}
 		// Closed before the rename below; this is for the returns before it.
 		defer old.Close()
 		switch archiveOwnerOf(old) {
 		case "":
-			return "", fmt.Errorf("%s is not a patch Meld or Ironforge wrote; move it out of the Data folder first", clientpatch.Name(dataDir))
+			return "", fmt.Errorf("%s is not a patch Meld or Ironforge wrote; move it out of the Data folder first", filepath.Base(target))
 		case IronforgeMarker:
 			if err := backup(target, target+BackupSuffix); err != nil {
 				return "", err
 			}
 		}
 		// Tiles edited earlier stay in the patch; the ones given here replace theirs.
-		if keep, err = carryOver(old, files); err != nil {
-			return "", fmt.Errorf("cannot read %s: %w", clientpatch.Name(dataDir), err)
+		if keep, err = carryOver(old, files, drop...); err != nil {
+			return "", fmt.Errorf("cannot read %s: %w", filepath.Base(target), err)
 		}
 	}
-	changed := make([]string, 0, len(files))
+	changed := make([]string, 0, len(files)+len(drop))
 	for _, f := range files {
 		changed = append(changed, f.Name)
 	}
+	changed = append(changed, drop...)
 	if len(keep) > 0 {
 		index, err := minimapIndex(old, files, keep)
 		if err != nil {
-			return "", fmt.Errorf("cannot read %s: %w", clientpatch.Name(dataDir), err)
+			return "", fmt.Errorf("cannot read %s: %w", filepath.Base(target), err)
 		}
 		kept := dropUnusedMinimaps(append([]mpq.Entry(nil), keep...), index)
 		changed = append(changed, droppedNames(keep, kept)...)
@@ -228,15 +245,18 @@ func droppedNames(before, after []mpq.Entry) []string {
 
 // carryOver lists the files of an existing patch that aren't in files, so replacing the patch keeps
 // the tiles exported before. Their bytes are read from a only when the new patch is written. The
-// archive's own marker and listfile are left out.
-func carryOver(a *mpq.Archive, files []mpq.File) ([]mpq.Entry, error) {
+// archive's own marker and listfile are left out, and so are the files named in drop.
+func carryOver(a *mpq.Archive, files []mpq.File, drop ...string) ([]mpq.Entry, error) {
 	names, err := a.ListFile()
 	if err != nil {
 		return nil, err
 	}
-	replaced := make(map[string]bool, len(files))
+	replaced := make(map[string]bool, len(files)+len(drop))
 	for _, f := range files {
 		replaced[strings.ToUpper(strings.ReplaceAll(f.Name, "/", `\`))] = true
+	}
+	for _, name := range drop {
+		replaced[strings.ToUpper(strings.ReplaceAll(name, "/", `\`))] = true
 	}
 	var out []mpq.Entry
 	for _, name := range names {
@@ -346,7 +366,7 @@ func backup(src, dst string) error {
 // writes only what changed since the last one. Without a patch Meld or Ironforge wrote, every file
 // counts as changed (InstallPatch then decides what to do with that patch).
 func ChangedFiles(dataDir string, files []mpq.File) ([]mpq.File, error) {
-	target := filepath.Join(dataDir, clientpatch.Name(dataDir))
+	target := PatchPath(dataDir)
 	if _, err := os.Stat(target); err != nil {
 		return files, nil
 	}

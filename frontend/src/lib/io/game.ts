@@ -1,6 +1,7 @@
 // The game: which client Meld starts and how its window opens, the Benilla and VMaNGOS folders, Launch,
 // Play Here and the port commands.
 import {
+	BrowseCmangosFolder,
 	BrowseVmangosFolder,
 	SaveTextDialog,
 	WriteTextFile,
@@ -14,18 +15,26 @@ import {
 	LaunchGame,
 	LaunchGameAt,
 	PlayHere,
+	EnableSoap,
+	SetCmangosPath,
 	SetVmangosPath,
-} from '../../../wailsjs/go/main/App'
+	ServerStatus,
+	StartServer,
+	StopServer,
+	RestartServer,
+} from '../wails/App'
 import { guarded, hasBackend } from './backend'
+import { refuseGuestExport } from '../session/shared.svelte'
 import type { Engine } from '../engine/Engine'
 import { editor, setStatus, ui } from '../state/editor.svelte'
 import { formatPortCoords } from './portCoords'
 import { areaName, loadAreas } from '../wow/areas'
-import { main, vmangos } from '../../../wailsjs/go/models'
-import { EventsOn } from '../../../wailsjs/runtime/runtime'
+import { main, vmangos } from '../wails/models'
+import { EventsOn } from '../wails/runtime'
 import { compileRegion, regionName, regionUncompiled } from './compile'
+import type { ServerAction } from './serverMenu'
 
-/** Reads which game client Meld uses into ui.gameClient (Game › Game Client). */
+/** Reads which game client Meld uses into ui.gameClient (Edit › Preferences › Game). */
 export async function refreshGameClient() {
 	if (!hasBackend()) return
 	try {
@@ -58,7 +67,7 @@ export async function setGameClient(client: 'wow' | 'benilla') {
 }
 
 /**
- * Sets how the game's window opens when Meld starts it (Game › Game Window): the game's own
+ * Sets how the game's window opens when Meld starts it (Edit › Preferences › Game): the game's own
  * setting, windowed or fullscreen, at `resolution`. Meld writes it into the game's own settings
  * (Benilla's config.toml, Wow.exe's Config.wtf) each time it starts the game.
  */
@@ -83,7 +92,7 @@ export async function chooseBenillaFolder() {
 		await SetBenillaPath(dir)
 		const info = await GameClient()
 		await refreshGameClient()
-		setStatus(info.benillaBuilt ? `Benilla folder: ${dir}. Pick Game › Benilla to use it.` : `Benilla folder: ${dir}. It isn't built yet: pick Game › Build Benilla.`, 8000)
+		setStatus(info.benillaBuilt ? `Benilla folder: ${dir}. Pick Benilla as the game client in Edit › Preferences › Game to use it.` : `Benilla folder: ${dir}. It isn't built yet: pick Game › Build Benilla.`, 8000)
 	} catch (e) {
 		setStatus(`${e}`, 8000)
 	}
@@ -139,6 +148,7 @@ export function watchBenillaBuild(): () => void {
  */
 export async function launchGame(engine: Engine | null, opts: { anyway?: boolean } = {}) {
 	if (!hasBackend()) return
+	if (engine && refuseGuestExport(engine)) return
 	const game = ui.gameClient === 'benilla' ? 'Benilla' : 'World of Warcraft'
 	// The game shows the client's tiles: an open region with edits they lack asks first (#214).
 	if (engine && !opts.anyway && (await uncompiledName(engine))) {
@@ -154,7 +164,7 @@ export async function launchGame(engine: Engine | null, opts: { anyway?: boolean
 		}
 		// Placing the character can wait for the server to log it out.
 		setStatus(`Starting ${game}…`, 20000)
-		const placed = await LaunchGameAt(vmangos.CharacterSpot.createFrom(spot))
+		const placed = await LaunchGameAt(spot as vmangos.CharacterSpot)
 		setStatus(placed ? `Starting ${game} with ${placed} where the camera is…` : `Starting ${game}…`, 5000)
 	} catch (e) {
 		setStatus(`The game didn't start: ${e}`, 8000)
@@ -191,20 +201,74 @@ export async function compileAndLaunch(engine: Engine) {
  */
 export async function playHere(engine: Engine | null) {
 	if (!hasBackend() || !engine) return
+	if (refuseGuestExport(engine)) return
 	try {
 		const spot = await engine.playerSpot()
 		if (!spot) {
 			setStatus('Play here: the camera is not over a map that is in the client.', 6000)
 			return
 		}
-		const moved = await PlayHere(vmangos.CharacterSpot.createFrom(spot))
+		const moved = await PlayHere(spot as vmangos.CharacterSpot)
 		const stale = await uncompiledName(engine)
 		setStatus(
 			stale ? `Moved ${moved} to where the camera is. The game shows ${stale} without its latest edits: File › Compile to Client writes them (it restarts the game).` : `Moved ${moved} to where the camera is.`,
 			stale ? 12000 : 4000,
 		)
 	} catch (e) {
+		if (`${e}`.includes('SOAP console is off')) {
+			ui.dialog = 'soapOff'
+			return
+		}
 		setStatus(`Play here didn't move the character: ${e}. Game › Launch puts it there by restarting the game.`, 12000)
+	}
+}
+
+/** The Turn On and Restart button of the soapOff dialog (#270): SOAP.Enabled = 1 in mangosd.conf, then the world server restarts. */
+export async function enableSoap() {
+	if (!hasBackend()) return
+	setStatus('Turning on the SOAP console and restarting the world server…', 20000)
+	try {
+		await EnableSoap()
+		setStatus('The SOAP console is on and the world server restarted. Enter the world, then Play here.', 10000)
+	} catch (e) {
+		setStatus(`The SOAP console wasn't turned on: ${e}`, 12000)
+	}
+}
+
+/** Reads the local server's state into ui.serverStatus, for the File menu's server group (#857). */
+export async function refreshServerStatus() {
+	if (!hasBackend()) return
+	try {
+		ui.serverStatus = await ServerStatus()
+	} catch (e) {
+		ui.serverStatus = { available: false, reason: `${e}`, database: false, ownDatabase: false, auth: false, world: false, busy: false }
+	}
+}
+
+const SERVER_CONTROL: Record<ServerAction, { run: () => Promise<void>; doing: string; done: string; failed: string }> = {
+	start: { run: StartServer, doing: 'Starting the VMaNGOS server: the database, then the login and world servers…', done: 'The VMaNGOS server is running.', failed: "The VMaNGOS server didn't start" },
+	stop: { run: StopServer, doing: 'Stopping the VMaNGOS server: the world server (saving the characters), the login server, then the database…', done: 'The VMaNGOS server is stopped.', failed: "The VMaNGOS server didn't stop" },
+	restart: { run: RestartServer, doing: 'Restarting the VMaNGOS server…', done: 'The VMaNGOS server restarted.', failed: "The VMaNGOS server didn't restart" },
+}
+
+/**
+ * The File menu's Start, Stop and Restart Server (#857): the local server's database, login (realmd)
+ * and world (mangosd) servers together, as start-server.bat and stop-server.bat do. The steps go to
+ * Help › Log.
+ */
+export async function controlServer(action: ServerAction) {
+	if (!hasBackend() || ui.serverAction) return
+	const c = SERVER_CONTROL[action]
+	ui.serverAction = action
+	setStatus(c.doing, 120000)
+	try {
+		await c.run()
+		setStatus(c.done, 5000)
+	} catch (e) {
+		setStatus(`${c.failed}: ${e}`, 12000)
+	} finally {
+		ui.serverAction = ''
+		await refreshServerStatus()
 	}
 }
 
@@ -218,6 +282,19 @@ export async function chooseVmangosFolder() {
 		setStatus(`VMaNGOS folder: ${dir}`)
 	} catch (e) {
 		setStatus(`Not a VMaNGOS server folder: ${e}`, 8000)
+	}
+}
+
+/** Picks the CMaNGOS classic server folder File › Compile to CMaNGOS Server rebuilds (#894). */
+export async function chooseCmangosFolder() {
+	if (!hasBackend()) return
+	try {
+		const dir = await BrowseCmangosFolder()
+		if (!dir) return
+		await SetCmangosPath(dir)
+		setStatus(`CMaNGOS folder: ${dir}`)
+	} catch (e) {
+		setStatus(`Not a CMaNGOS server folder: ${e}`, 8000)
 	}
 }
 

@@ -30,10 +30,6 @@ function print(...)
 	H.print(concat(parts, '\t'))
 end
 
-local function missing(name)
-	return function() error(name .. ' is not in Meld yet', 2) end
-end
-
 -- vector_3d: x and z across the ground, y up, in yards.
 local vec_mt = {}
 vec_mt.__index = vec_mt
@@ -402,8 +398,13 @@ function chunk_mt:clear_textures()
 	H.chunk_clear_textures(self._c)
 end
 function chunk_mt:get_effect(i) return H.chunk_effect(self._c, tonumber(i) or 0) end
--- Meld keeps a ground effect per texture (for the map, a zone or a tile), not per chunk layer.
-function chunk_mt:set_effect() note("chunk:set_effect: Meld keeps one ground effect per texture (Texture Properties), not per chunk layer, so the effect didn't change.") end
+-- Meld keeps a ground effect per texture (for the map, a zone or a tile), not per chunk layer: this sets
+-- the tile's choice for the layer's texture, so every chunk of the tile with that texture grows it.
+function chunk_mt:set_effect(i, effect)
+	need_index(i, 'chunk:set_effect', 'texture')
+	flush()
+	H.chunk_set_effect(self._c, i, tonumber(effect) or -1)
+end
 function chunk_mt:set_hole(on)
 	flush()
 	H.chunk_set_hole(self._c, on and true or false)
@@ -578,7 +579,27 @@ function image_mt:gradient_scale(rel)
 end
 function image_mt:width() return self._w end
 function image_mt:height() return self._h end
-image_mt.save = missing('image:save (writing files, #761)')
+-- Meld's own (the Node Editor's image nodes, #1090): every pixel one colour; a Gaussian blur of sigma
+-- pixels, run passes times; a copy stretched to w by h (bilinear).
+function image_mt:fill(r, g, b, a) H.image_fill(self._id, tonumber(r) or 0, tonumber(g) or 0, tonumber(b) or 0, tonumber(a) or 1) end
+function image_mt:blur(sigma, passes)
+	local r = H.image_blur(self._id, tonumber(sigma) or 1, mfloor(tonumber(passes) or 1))
+	if type(r) == 'string' then error('image:blur: ' .. r, 2) end
+end
+function image_mt:resize(w, h)
+	w, h = mfloor(tonumber(w) or 0), mfloor(tonumber(h) or 0)
+	local id = H.image_resize(self._id, w, h)
+	if type(id) == 'string' then error('image:resize: ' .. id, 2) end
+	return wrap_image(id, w, h)
+end
+-- Files (#761): the app reads and writes them, so the script waits; level 3 is the script's line.
+local function await_file(what, p)
+	local r = p:await()
+	if type(r) == 'string' then error(what .. ': ' .. r, 3) end
+	return r
+end
+-- A PNG, at a path as write_file takes it.
+function image_mt:save(path) await_file('image:save', H.image_save(self._id, tostring(path))) end
 function create_image(w, h)
 	w, h = mfloor(tonumber(w) or 0), mfloor(tonumber(h) or 0)
 	local id = H.image_new(w, h)
@@ -655,11 +676,13 @@ function __meld_event(i, kind, x, y, z, outer, inner, dt)
 	flush()
 end
 
--- Not in Meld yet: files (#761).
-write_file = missing('write_file')
-append_file = missing('append_file')
-read_file = missing('read_file')
-path_exists = missing('path_exists')
+-- Files (#761), as Noggit Red's: a path relative to the scripts folder, or a whole one. Reading goes
+-- anywhere; writing (which makes the folders on the way) only inside the scripts folder, unless the
+-- user's preference lets scripts write any file.
+function read_file(path) return await_file('read_file', H.file_read(tostring(path))).text end
+function path_exists(path) return await_file('path_exists', H.file_exists(tostring(path))).yes end
+function write_file(path, content) await_file('write_file', H.file_write(tostring(path), tostring(content), false)) end
+function append_file(path, content) await_file('append_file', H.file_write(tostring(path), tostring(content), true)) end
 
 -- The script itself, then whatever its blocks still hold.
 local chunk, err = load(H.code(), '=' .. H.name(), 't')

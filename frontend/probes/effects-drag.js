@@ -4,7 +4,7 @@
 // PropEffects.update, ParticleLayer.update and WmoRooms.update during each, for before/after. With View › Bounding boxes on, the
 // drag rewrites the moved box in place and the lines match a full rebuild. Each shadowed light's cube map is redrawn in turn during
 // both (#629), not light 0's every frame: `redraws` counts the frames each light's shadow.needsUpdate was set.
-// touches: frontend/src/lib/world/PropEffects.ts, frontend/src/lib/world/ParticleLayer.ts, frontend/src/lib/tools/ObjectTools.ts, frontend/src/lib/tools/TerrainTools.ts
+// touches: frontend/src/lib/world/PropEffects.ts, frontend/src/lib/world/ParticleLayer.ts, frontend/src/lib/tools/SelectTool.ts, frontend/src/lib/tools/PlaceTool.ts, frontend/src/lib/tools/BrushTool.ts, frontend/src/lib/tools/SculptTool.ts
 const { buildBenchMap, benchView, benchMap } = await P.app('/src/lib/bench/benchMaps.ts')
 const { getAsset } = await P.app('/src/lib/models/assets.ts')
 const { prefs, editor } = await P.state()
@@ -18,7 +18,7 @@ await P.frames(3)
 const e = P.e
 const L = e.objects
 const fx = e.effects
-const parts = e.particles
+const parts = e.debug.particles
 const V3 = e.controller.target.constructor
 const M4 = e.camera.matrixWorld.constructor
 const at = new V3()
@@ -143,15 +143,15 @@ try {
 	const n = 20
 	const f0 = { x: c.x - 30, z: c.z }
 	const f1 = { x: c.x + 30, z: c.z }
-	const tool = e.tools.sculpt
-	tool.onDown(e.ctx, new V3(f0.x, e.terrain.heightAt(f0.x, f0.z), f0.z))
+	const tool = e.debug.tools.sculpt
+	tool.onDown(e.debug.ctx, new V3(f0.x, e.terrain.heightAt(f0.x, f0.z), f0.z))
 	for (let i = 1; i <= n; i++) {
 		const x = f0.x + ((f1.x - f0.x) * i) / n
-		tool.tick(e.ctx, 0.05, new V3(x, e.terrain.heightAt(x, c.z), c.z))
+		tool.tick(e.debug.ctx, 0.05, new V3(x, e.terrain.heightAt(x, c.z), c.z))
 		await P.frames(1)
 		if (dark()) sculptDark++
 	}
-	tool.onUp(e.ctx)
+	tool.onUp(e.debug.ctx)
 	await P.frames(1)
 	out.sculpt = { ...per(t.snap(), n + 1), darkFrames: sculptDark, redraws: [...redraws], shadowed: shadowed(), frames: n + 1 }
 	const sculpted = snapSources()

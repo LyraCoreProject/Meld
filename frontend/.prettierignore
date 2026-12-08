@@ -1,8 +1,13 @@
 # Generated, installed or built: never formatted by hand.
-wailsjs/
+bindings/
+src/lib/wails/App.ts
+src/lib/wails/models.ts
+src/lib/wails/models/
 dist/
 node_modules/
 bun.lock
 # JSON and Markdown keep the two-space indent .editorconfig gives them.
 *.json
 *.md
+# Gitignored throwaway measuring probes.
+probes/scratch/

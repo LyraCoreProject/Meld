@@ -48,21 +48,23 @@ var objectTables = struct {
 	by map[string]*ObjectTables
 }{by: map[string]*ObjectTables{}}
 
-// lockInfos reads Lock.dbc (1.12: ID, Type[8], Index[8], Skill[8], Action[8]), leaving out the
-// empty slots.
+// lockInfos reads Lock.dbc (dbcLock: eight slots of a type, an index, a skill and an action),
+// leaving out the empty slots.
 func lockInfos(t *dbcTable) ([]LockInfo, error) {
-	if t.fields < 25 {
+	slots := t.l.count("Type")
+	if t.fields <= t.at("Skill", slots-1) {
 		return nil, fmt.Errorf("Lock.dbc has %d fields, fewer than 1.12's 33", t.fields)
 	}
+	types, index, skill := t.at("Type", 0), t.at("Index", 0), t.at("Skill", 0)
 	out := make([]LockInfo, 0, t.records)
 	for r := 0; r < t.records; r++ {
 		l := LockInfo{ID: int(t.u32(r, 0)), Parts: []LockPart{}}
-		for s := 0; s < 8; s++ {
-			typ := int(t.u32(r, 1+s))
+		for s := 0; s < slots; s++ {
+			typ := int(t.u32(r, types+s))
 			if typ == 0 {
 				continue
 			}
-			l.Parts = append(l.Parts, LockPart{Type: typ, Index: int(t.u32(r, 9+s)), Skill: int(t.u32(r, 17+s))})
+			l.Parts = append(l.Parts, LockPart{Type: typ, Index: int(t.u32(r, index+s)), Skill: int(t.u32(r, skill+s))})
 		}
 		out = append(out, l)
 	}
@@ -83,31 +85,34 @@ func byIDNamed(t *dbcTable, name func(r int) string) []NamedID {
 }
 
 // taxiPathNames names TaxiPath.dbc's rows (ID, from node, to node, cost) by their nodes' names in
-// TaxiNodes.dbc (ID, map, x, y, z, name).
+// TaxiNodes.dbc.
 func taxiPathNames(paths, nodes *dbcTable) []NamedID {
+	name := nodes.col("Name")
 	node := func(id uint32) string {
-		if r, ok := nodes.row(id); ok && nodes.fields > 5 {
-			if n := nodes.str(r, 5); n != "" {
+		if r, ok := nodes.row(id); ok && nodes.fields > name {
+			if n := nodes.str(r, name); n != "" {
 				return n
 			}
 		}
 		return "node " + strconv.Itoa(int(id))
 	}
-	return byIDNamed(paths, func(r int) string { return node(paths.u32(r, 1)) + " to " + node(paths.u32(r, 2)) })
+	from, to := paths.col("From"), paths.col("To")
+	return byIDNamed(paths, func(r int) string { return node(paths.u32(r, from)) + " to " + node(paths.u32(r, to)) })
 }
 
 // cinematicNames names CinematicSequences.dbc's rows (ID, sound, camera[8]) by their first camera's
 // model in CinematicCamera.dbc (ID, model path, ...), such as "FlybyUndead".
 func cinematicNames(seqs, cams *dbcTable) []NamedID {
+	camera, model := seqs.at("Camera", 0), cams.col("Model")
 	return byIDNamed(seqs, func(r int) string {
-		if seqs.fields < 3 {
+		if seqs.fields <= camera {
 			return ""
 		}
-		c, ok := cams.row(seqs.u32(r, 2))
-		if !ok || cams.fields < 2 {
+		c, ok := cams.row(seqs.u32(r, camera))
+		if !ok || cams.fields <= model {
 			return "Cinematic " + strconv.Itoa(int(seqs.u32(r, 0)))
 		}
-		m := strings.ReplaceAll(cams.str(c, 1), `\`, "/")
+		m := strings.ReplaceAll(cams.str(c, model), `\`, "/")
 		return strings.TrimSuffix(path.Base(m), path.Ext(m))
 	})
 }
@@ -125,30 +130,30 @@ func LoadObjectTables(dataDir string) (ObjectTables, error) {
 	}
 	defer set.Close()
 	tables := map[string]*dbcTable{}
-	for _, name := range []string{"Lock", "LockType", "Languages", "PageTextMaterial", "SpellFocusObject", "CinematicSequences", "CinematicCamera", "TaxiPath", "TaxiNodes", "AuctionHouse"} {
-		b, err := set.ReadFile(`DBFilesClient\` + name + `.dbc`)
+	for _, s := range []*dbcSchema{dbcLock, dbcLockType, dbcLanguages, dbcPageMaterial, dbcSpellFocus, dbcCinematicSeq, dbcCinematicCam, dbcTaxiPath, dbcTaxiNodes, dbcAuctionHouse} {
+		b, err := set.ReadFile(s.file())
 		if err != nil {
-			return ObjectTables{}, fmt.Errorf("%s.dbc: %w", name, err)
+			return ObjectTables{}, fmt.Errorf("%s.dbc: %w", s.name, err)
 		}
-		if tables[name], err = parseDBC(b); err != nil {
-			return ObjectTables{}, fmt.Errorf("%s.dbc: %w", name, err)
+		if tables[s.name], err = parseTable(b, s); err != nil {
+			return ObjectTables{}, fmt.Errorf("%s.dbc: %w", s.name, err)
 		}
 	}
-	// The 1.12 layouts: the name is field 1 of LockType, Languages, PageTextMaterial and
-	// SpellFocusObject, and field 4 of AuctionHouse (ID, faction, deposit, cut, name).
-	field := func(name string, f int) []NamedID {
+	// named lists a table's rows by its Name.
+	named := func(name string) []NamedID {
 		t := tables[name]
+		f := t.col("Name")
 		if t.fields <= f {
 			return []NamedID{}
 		}
 		return byIDNamed(t, func(r int) string { return t.str(r, f) })
 	}
 	out := ObjectTables{
-		LockTypes:     field("LockType", 1),
-		Languages:     field("Languages", 1),
-		PageMaterials: field("PageTextMaterial", 1),
-		SpellFocus:    field("SpellFocusObject", 1),
-		AuctionHouses: field("AuctionHouse", 4),
+		LockTypes:     named("LockType"),
+		Languages:     named("Languages"),
+		PageMaterials: named("PageTextMaterial"),
+		SpellFocus:    named("SpellFocusObject"),
+		AuctionHouses: named("AuctionHouse"),
 		Cinematics:    cinematicNames(tables["CinematicSequences"], tables["CinematicCamera"]),
 		TaxiPaths:     taxiPathNames(tables["TaxiPath"], tables["TaxiNodes"]),
 	}
@@ -172,6 +177,16 @@ func spellNameSQL(id string) string {
 		" ORDER BY build DESC LIMIT 1), CONCAT('spell ', " + id + "))"
 }
 
+// firstListedSQL is GROUP_CONCAT(expr ORDER BY order) cut to its first n values joined by sep (an SQL
+// expression), for MySQL as well as MariaDB: only MariaDB takes a LIMIT inside GROUP_CONCAT, and MySQL
+// refuses the whole query over it. The values are joined by the unit separator (CHAR(31)), which no
+// name holds, so cutting at the nth one never splits a value that contains sep. It goes in as a
+// literal, since SEPARATOR takes nothing else. expr may start with DISTINCT.
+func firstListedSQL(expr, order, sep string, n int) string {
+	us := sqlQuote("\x1f")
+	return fmt.Sprintf("REPLACE(SUBSTRING_INDEX(GROUP_CONCAT(%s ORDER BY %s SEPARATOR %s), %s, %d), %s, %s)", expr, order, us, us, n, us, sqlQuote(sep))
+}
+
 // countSQL is "<n> <thing>s" for COUNT(expr), with the singular for one.
 func countSQL(expr, thing string) string {
 	return "CONCAT(COUNT(" + expr + "), IF(COUNT(" + expr + ") = 1, ' " + thing + "', ' " + thing + "s'))"
@@ -180,14 +195,14 @@ func countSQL(expr, thing string) string {
 // lootListSQL names each entry of a loot table by its row count and its likeliest drops (an item, or
 // a reference_loot_template entry for a negative mincountOrRef).
 func lootListSQL(table string) string {
-	return "SELECT entry AS id, CONCAT(" + countSQL("*", "item") + ", ': ', GROUP_CONCAT(IF(mincountOrRef < 0, CONCAT('reference loot ', -mincountOrRef), " + itemNameSQL("item") +
-		") ORDER BY ABS(ChanceOrQuestChance) DESC SEPARATOR ', ' LIMIT 6)) AS name, 0 AS ord FROM " + table + " GROUP BY entry"
+	return "SELECT entry AS id, CONCAT(" + countSQL("*", "item") + ", ': ', " + firstListedSQL("IF(mincountOrRef < 0, CONCAT('reference loot ', -mincountOrRef), "+itemNameSQL("item")+")", "ABS(ChanceOrQuestChance) DESC", ", ", 6) +
+		") AS name, 0 AS ord FROM " + table + " GROUP BY entry"
 }
 
 // scriptListSQL names each id of a script table (gossip_scripts, quest_start_scripts…) by its
 // command count and its first commands' comments.
 func scriptListSQL(table string) string {
-	return "SELECT id, CONCAT_WS(': ', " + countSQL("*", "command") + ", GROUP_CONCAT(DISTINCT NULLIF(comments, '') ORDER BY delay SEPARATOR '; ' LIMIT 3)) AS name, 0 AS ord " +
+	return "SELECT id, CONCAT_WS(': ', " + countSQL("*", "command") + ", " + firstListedSQL("DISTINCT NULLIF(comments, '')", "delay", "; ", 3) + ") AS name, 0 AS ord " +
 		"FROM " + table + " GROUP BY id"
 }
 
@@ -220,10 +235,10 @@ func worldRowsSQL(kind string) (string, error) {
 		return "SELECT d.entry AS id, GROUP_CONCAT(DISTINCT COALESCE(i.name, CONCAT('item ', d.item)) ORDER BY d.ChanceOrQuestChance DESC SEPARATOR ', ') AS name, 0 AS ord " +
 			"FROM disenchant_loot_template d LEFT JOIN item_template i ON i.entry = d.item AND i.patch = (SELECT MAX(patch) FROM item_template WHERE entry = d.item) GROUP BY d.entry", nil
 	case "vendor":
-		return "SELECT entry AS id, CONCAT(" + countSQL("*", "item") + ", ': ', GROUP_CONCAT(" + itemNameSQL("item") + " ORDER BY slot, item SEPARATOR ', ' LIMIT 6)) AS name, 0 AS ord " +
+		return "SELECT entry AS id, CONCAT(" + countSQL("*", "item") + ", ': ', " + firstListedSQL(itemNameSQL("item"), "slot, item", ", ", 6) + ") AS name, 0 AS ord " +
 			"FROM npc_vendor_template GROUP BY entry", nil
 	case "trainer":
-		return "SELECT entry AS id, CONCAT(" + countSQL("DISTINCT spell", "spell") + ", ': ', GROUP_CONCAT(DISTINCT " + spellNameSQL("spell") + " ORDER BY reqlevel, spell SEPARATOR ', ' LIMIT 6)) AS name, 0 AS ord " +
+		return "SELECT entry AS id, CONCAT(" + countSQL("DISTINCT spell", "spell") + ", ': ', " + firstListedSQL("DISTINCT "+spellNameSQL("spell"), "reqlevel, spell", ", ", 6) + ") AS name, 0 AS ord " +
 			"FROM npc_trainer_template GROUP BY entry", nil
 	case "equipment":
 		// Each row's weapons, the likeliest row first (an entry has a row per patch or chance).
@@ -252,7 +267,7 @@ func worldRowsSQL(kind string) (string, error) {
 	case "quest end script":
 		return scriptListSQL("quest_end_scripts"), nil
 	case "exclusive group":
-		return "SELECT ExclusiveGroup AS id, CONCAT(" + countSQL("DISTINCT entry", "quest") + ", ': ', GROUP_CONCAT(DISTINCT CONCAT(Title, ' (', entry, ')') ORDER BY entry SEPARATOR ', ' LIMIT 6)) AS name, 0 AS ord " +
+		return "SELECT ExclusiveGroup AS id, CONCAT(" + countSQL("DISTINCT entry", "quest") + ", ': ', " + firstListedSQL("DISTINCT CONCAT(Title, ' (', entry, ')')", "entry", ", ", 6) + ") AS name, 0 AS ord " +
 			"FROM quest_template WHERE ExclusiveGroup <> 0 GROUP BY ExclusiveGroup", nil
 	}
 	return "", fmt.Errorf("no world rows of kind %q", kind)

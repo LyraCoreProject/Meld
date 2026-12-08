@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,21 +28,7 @@ type soapConsole struct {
 // confValue reads key's value from the server's mangosd.conf: the text after `key =`, unquoted, or ""
 // when the file doesn't set it.
 func confValue(serverRoot, key string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(serverRoot, "run", "mangosd.conf"))
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(k) == key {
-			return strings.Trim(strings.TrimSpace(v), `"`), nil
-		}
-	}
-	return "", nil
+	return readConfValue(filepath.Join(serverRoot, "run", "mangosd.conf"), key)
 }
 
 // confSoap reads the SOAP console's settings from mangosd.conf, with the server's defaults (off,
@@ -82,7 +67,8 @@ type soapReply struct {
 var errSoapClosed = errors.New("the world server's SOAP console doesn't answer")
 
 // soapCommand runs one console command (without the leading dot) on the world server, through its
-// SOAP console, logged in as a game account of GM level 3 or more. It returns what the command
+// SOAP console, logged in as a game account of GM level 6 (Administrator, in realmd's account_access,
+// which the server reads; account.gmlevel is not), as the console's own security. It returns what the command
 // printed. A variable, so tests can stand in for the server.
 var soapCommand = func(c soapConsole, account, password, command string) (string, error) {
 	var body bytes.Buffer
@@ -113,7 +99,7 @@ var soapCommand = func(c soapConsole, account, password, command string) (string
 	case http.StatusUnauthorized:
 		return "", fmt.Errorf("the world server refused the account %s: check its password in Game Login", account)
 	case http.StatusForbidden:
-		return "", fmt.Errorf("the account %s needs GM level 3 (realmd's account.gmlevel) to use the server's console", account)
+		return "", fmt.Errorf("the account %s needs GM level 6 (Administrator, a row in realmd's account_access for this realm; the server reads it at start) to use the server's console", account)
 	}
 	var r soapReply
 	if err := xml.Unmarshal(raw, &r); err != nil {
@@ -145,9 +131,8 @@ func TeleportCharacter(serverRoot, account, password, name string, spot Characte
 	if err != nil {
 		return err
 	}
-	conf := filepath.Join(serverRoot, "run", "mangosd.conf")
 	if !soap.enabled {
-		return fmt.Errorf("Play here needs the world server's SOAP console: set SOAP.Enabled = 1 in %s and restart the world server", conf)
+		return ErrSoapOff
 	}
 	chars, err := confDatabase(serverRoot, "CharacterDatabase.Info")
 	if err != nil {
@@ -192,10 +177,11 @@ func teleSQL(s CharacterSpot) string {
 // ErrSoapOff says the world server's SOAP console is off in mangosd.conf.
 var ErrSoapOff = errors.New("the world server's SOAP console is off (SOAP.Enabled in mangosd.conf)")
 
-// ReloadSpells has the running world server read spell_template again (`.reload spell_template`,
-// which needs GM level 5) through its SOAP console, logged in as account, so a saved spell works
-// without restarting it.
-func ReloadSpells(serverRoot, account, password string) error {
+// ShutdownWorld asks the running world server to shut down now (`.server shutdown 0`)
+// through its SOAP console, logged in as account: the server saves the characters in the world and
+// exits, which a closed console window does not wait for. It fails when SOAP is off, no account is
+// saved or the console refuses; the caller then closes the server another way.
+func ShutdownWorld(serverRoot, account, password string) error {
 	if strings.TrimSpace(account) == "" {
 		return errors.New("Game Login has no account to send the command with")
 	}
@@ -206,6 +192,42 @@ func ReloadSpells(serverRoot, account, password string) error {
 	if !soap.enabled {
 		return ErrSoapOff
 	}
-	_, err = soapCommand(soap, account, password, "reload spell_template")
+	_, err = soapCommand(soap, account, password, "server shutdown 0")
 	return err
+}
+
+// ReloadSpells has the running world server read spell_template again (`.reload spell_template`,
+// which needs GM level 5) through its SOAP console, logged in as account, so a saved spell works
+// without restarting it.
+func ReloadSpells(serverRoot, account, password string) error {
+	return ReloadTables(serverRoot, account, password, []string{"spell_template"})
+}
+
+// ReloadTables has the running world server read world database tables again through its SOAP
+// console, logged in as account: one `.reload <command>` for each of commands, in order (a table's
+// name, as VMaNGOS's reload subcommands name them, with an entry after it for one template row). They
+// need GM level 5. It stops at the first that fails, and fails with ErrSoapOff when SOAP is off.
+func ReloadTables(serverRoot, account, password string, commands []string) error {
+	if len(commands) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(account) == "" {
+		return errors.New("Game Login has no account to send the command with")
+	}
+	soap, err := confSoap(serverRoot)
+	if err != nil {
+		return err
+	}
+	if !soap.enabled {
+		return ErrSoapOff
+	}
+	for _, c := range commands {
+		if _, err := soapCommand(soap, account, password, "reload "+c); err != nil {
+			if errors.Is(err, errSoapClosed) {
+				return fmt.Errorf("%w on %s:%d: is the world server restarted since SOAP.Enabled was set?", err, soap.host, soap.port)
+			}
+			return err
+		}
+	}
+	return nil
 }

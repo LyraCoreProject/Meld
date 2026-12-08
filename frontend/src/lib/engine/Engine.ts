@@ -1,17 +1,27 @@
 import * as THREE from 'three'
-import type { GenerateKind, Terrain } from '../terrain/Terrain'
+import { Terrain, type GenerateKind } from '../terrain/Terrain'
 import { CoastShape, presetById, snowLine, type ShapeOptions, type WorldWater } from '../terrain/presets'
-import { LAKE_RULES, fillLakes, findLakes, shoreLevels } from '../water/lakes'
+import { sandBand, shapeLakeBeaches } from '../terrain/beach'
+import { hasBeaches, type ImageGround } from '../terrain/generate'
+import { fillLakes, shoreLevels } from '../water/lakes'
+import { planWater, riverPoints, riverWidth, type River } from '../water/rivers'
+import { layRiver, recordCommand } from '../tools/pathApply'
+import { appliesOf, savedApplies, type SavedApply } from '../tools/pathRecord'
 import { fbm } from './noise'
 import { worldRules, type ZoneScatter } from '../wow/zoneTrees'
-import type { ImageGround } from '../terrain/generate'
 import { maskBytes, type TileSquare } from '../terrain/tileMask'
 import { growSnapshot } from '../io/worldGrow'
-import type { Command } from '../state/history'
-import { MAX_BRUSH_RADIUS, docs, editor, logLine, setStatus, queueViewportHint, publishViewportHint, setViewportHint, stats, type ContextItem, type DetailInfo, type Prefs, type ToolId, ui, wow } from '../state/editor.svelte'
+import { History, type Command } from '../state/history'
+import { biomeSeed, copyBiome, featherInside, roleTextures, type Biome, type BiomePaintResult } from '../terrain/biome'
+import { NO_BIOME, checkBiomeMap } from '../terrain/biomeMap'
+import { BiomeBrushTool, addBiomeTextures, repaintBiomeMap, setBiomeEffects } from '../tools/BiomeBrushTool'
+import { SymmetryGuide } from '../tools/symmetryGuide'
+import { snapCenter } from '../tools/symmetry'
+import { symmetryApplies } from '../ui/optionsVisibility'
+import { MAX_BRUSH_RADIUS, docs, editor, logLine, setStatus, queueViewportHint, publishViewportHint, setViewportHint, stats, type ContextItem, type DetailInfo, type Prefs, defaultPrefs, type ToolId, ui, wow } from '../state/editor.svelte'
 import { GLOBAL_UID, MapDocument, regionLabel, type Bookmark, type RegionRef, type VmangosRef } from './MapDocument'
 import type { ExportInput } from '../io/vmangosExport'
-import { type adt, type main, vmangos } from '../../../wailsjs/go/models'
+import { type adt, type main, vmangos } from '../wails/models'
 import {
 	cropLiquids,
 	decodeLiquids,
@@ -29,62 +39,61 @@ import {
 	type LiquidClipCell,
 } from '../water/liquids'
 import { groundSlopeDeg } from '../world/groundTilt'
-import { resetLiquidFrames, setLiquidFailHandler, setLiquidLight, updateLiquids, wmoLiquidMaterial } from '../water/liquidMaterial'
-import { BAND, lightAt, newLightAt, sceneFog, type ClientLights } from '../wow/clientLight'
-import { celestialSunDir, lightingSunDir, moonDir, skyWarp, starAlpha, sunDiscScale } from '../wow/dayNight'
+import { mergeShadowDraws } from '../world/shadowRun'
+import { useViewGroups } from '../world/wmoGroupCull'
+import { resetLiquidFrames, setLiquidFailHandler, updateLiquids, wmoLiquidMaterial } from '../water/liquidMaterial'
+import type { ClientLights } from '../wow/clientLight'
+import { lightingSunDir } from '../wow/dayNight'
+import { isSignModel } from '../wow/signs'
 import { MAP_TILES, TILE_CELLS, TILE_CHUNKS, TILE_YARDS } from '../wow/format'
 import { LiquidStroke } from '../water/liquidStroke'
 import { CameraController } from './CameraController'
 import { cornerFactor, nearPlane, roomFloor } from './cameraMove'
-import { Environment, SHADOW_FAR, SHADOW_NEAR, type ClientSky } from './Environment'
+import { Environment, SHADOW_FAR, SHADOW_NEAR } from './Environment'
 import { HorizonLayer } from '../world/HorizonLayer'
 import { WorldStream } from '../world/WorldStream'
 import { marchGround, streamReach } from '../world/worldGround'
 import { worldCellDetail } from '../world/worldDetail'
+import { precompileFresh } from '../world/instanceBatch'
 import type { Tool, ToolContext } from '../tools/Tool'
 import { brushImage } from '../tools/brushImage'
-import { BrushTool, PaintTool, RoadTool, SculptTool, WaterTool, waterOpacityFactor } from '../tools/TerrainTools'
+import { BrushTool } from '../tools/BrushTool'
+import { SculptTool } from '../tools/SculptTool'
+import { PaintTool } from '../tools/PaintTool'
+import { RoadTool } from '../tools/RoadTool'
+import { WaterTool, waterOpacityFactor } from '../tools/WaterTool'
 import { StampTool } from '../tools/StampTool'
 import { pickLayer, pickModel, pickSpawn } from '../tools/PipetteTool'
-import { TerrainStroke, brushCenter, paintPixel, type Rect } from '../tools/brush'
+import { TerrainStroke, brushCenter, type Rect } from '../tools/brush'
 import { editWholeMask, modifyMask } from '../tools/maskWand'
-import { ChunkDataStroke } from '../tools/chunkDataStroke'
-import { copyPaths, type MapPath } from '../terrain/paths'
+import type { MaskHow } from '../terrain/maskSelect'
+import { copyPaths, newPath, RIVER_BANK, type MapPath } from '../terrain/paths'
 import { PathTool } from '../tools/PathTool'
-import {
-	areasFromImage,
-	colourIndices,
-	copyReference,
-	dragCorner,
-	dragTurn,
-	fitPlace,
-	heightsFromImage,
-	maskFromImage,
-	refHit,
-	sameReference,
-	texturesFromImage,
-	type RefColour,
-	type RefHeightMode,
-	type ReferenceImage,
-	type ReferencePlace,
-} from '../terrain/referenceImage'
-import { readReferenceFile, type LoadedReference } from '../io/referenceLoad'
+import { loadMeta, stashMeta } from './docMeta'
+import { copyReference, type RefColour, type RefHeightMode, type ReferenceImage, type ReferencePlace } from '../terrain/referenceImage'
+import type { LoadedReference } from '../io/referenceLoad'
+import { ReferencePlacement } from './ReferencePlacement'
+import { ClientLighting, type LightZone } from './ClientLighting'
+import { MapIdentity, fileFrameOffset, tileOrigin } from './MapIdentity'
 import { areaCells, areaShape, objectsInArea, setAreaCells } from '../state/areaSelection'
-import { INSIDE, cellsInRect } from '../terrain/areaShape'
+import { cellsInRect } from '../terrain/areaShape'
 import { growMask, shrinkMask } from '../terrain/maskSelect'
 import { ShadowStroke } from '../tools/shadowStroke'
-import { areaVertexWeights, erodePatch, settledMask, SETTLED_FULL, type ErodeSettings } from '../terrain/erodeArea'
+import * as ops from './terrainOps'
+import { areaVertexWeights, erodePatch, type ErodeSettings } from '../terrain/erodeArea'
 import { fadeFromEdge, shapePatch, smoothPatch, type SmoothAreaSettings } from '../terrain/smoothArea'
 import { modelCasters } from '../world/shadowCasters'
 import { SHADOW_PER_CELL, packShadowBits, shadowBaker } from '../terrain/bakedShadows'
-import { PlaceTool, SelectTool, groupTransformCommand, tiltDeg, transformCommand } from '../tools/ObjectTools'
-import { addedCommand, removedCommand } from '../world/objectCommands'
+import { PlaceTool, tiltDeg } from '../tools/PlaceTool'
+import { SelectTool } from '../tools/SelectTool'
+import { addedCommand, groupTransformCommand, transformCommand } from '../world/objectCommands'
 import { EngineScriptHost } from './ScriptRun'
 import type { ScriptResult } from '../script/scriptApi'
 import { ScriptBrushes } from './ScriptBrushes'
 import { ScriptBrushTool } from '../tools/ScriptBrushTool'
 import { scriptSay } from '../script/scriptBrush.svelte'
 import { loadScriptImage } from '../io/scriptImages'
+import { scriptFiles } from '../io/scriptFiles'
 import { HoleWalls } from '../tools/HoleWalls'
 import { stepTilt } from '../world/placement'
 import { ClearTool } from '../tools/ClearTool'
@@ -95,49 +104,31 @@ import { CHUNK_IMPASSABLE } from '../terrain/chunkFlags'
 import { dragFalloff, dragRadius, stepRadius } from '../tools/brushSize'
 import { NO_ROLE, guessRoles, validRoles, type TextureRoles } from '../terrain/roles'
 import { groundEffectTables } from '../wow/groundEffectTables'
-import { effectAt, frillDensity, effectFor, hasScopedEffects, noScopedEffects, tuftReach, type ScopedEffects, type TextureEffects } from '../world/groundEffects'
+import { chosenEffect, clientChunkKey, effectAt, frillDensity, effectFor, hasScopedEffects, noScopedEffects, tuftReach, type ScopedEffects, type TextureEffects } from '../world/groundEffects'
 
 /** A plain copy of the zone and tile effect choices (they may be Svelte proxies). */
 const plainScoped = (s: ScopedEffects): ScopedEffects => JSON.parse(JSON.stringify(s)) as ScopedEffects
-import { layAlphamapChunk, textureWeights } from '../terrain/alphamap'
+import { textureWeights } from '../terrain/alphamap'
 import { lookOf, looksByIndex, type TextureLooks } from '../world/textureLooks'
-import { blockedCells } from '../world/GroundEffectLayer'
+import { blockedCells, type GroundEffectInput } from '../world/GroundEffectLayer'
 import { DoodadBrushTool, activeDoodadBrush } from '../tools/DoodadBrushTool'
 import { SpawnBrushTool } from '../tools/SpawnBrushTool'
 import { spawnType } from '../world/spawnInfo'
-import { copyObjects, copyRegion, pasteObjects, pasteRegion, type MapClip, type ObjectClip } from '../world/clipboard'
+import { copyObjects, copyRegion, pasteObjects, pasteRegion, type MapClip, type ObjectClip, type PasteOptions } from '../world/clipboard'
+import { clipSpawnNeeds, pastedOriginal, pasteSpawns, spawnDropsText, type ClipSpawnDrops, type SpawnIds } from '../world/clipSpawns'
 import { turnObjectClip } from '../world/clipTurn'
 import { mirrorClip, rotateClip } from '../world/clipRotate'
-import type { ObjectLayer, WorldObject } from '../world/ObjectLayer'
+import { ObjectLayer, type WorldObject } from '../world/ObjectLayer'
 import { LAYERS } from '../terrain/layers'
 import { planRestore, restoreChunk } from '../terrain/restorePaint'
-import {
-	CHUNK_CELLS,
-	MAX_PALETTE,
-	NO_TEXTURE,
-	SLOTS,
-	SPLAT_PER_CELL,
-	chunkTextures,
-	clearPalette,
-	compactChunk,
-	convertGlobalLayers,
-	findSlot,
-	hasEmptySlot,
-	mergeDuplicateSlots,
-	paletteCoverage,
-	paletteIndex,
-	removeSlot,
-	replaceInChunk,
-	replacePalette,
-	resetTexel,
-} from '../terrain/chunkPaint'
-import { isColor, retryFailedPalettes, setPaletteFailHandler } from '../terrain/paletteArray'
+import { CHUNK_CELLS, MAX_PALETTE, NO_TEXTURE, SLOTS, SPLAT_PER_CELL, chunkTextures, convertGlobalLayers, paletteIndex } from '../terrain/chunkPaint'
+import { retryFailedPalettes, setPaletteFailHandler } from '../terrain/paletteArray'
 import { listAssets, setCompressedTextures, setMaxAnisotropy } from '../wow/api'
 import { runMapChecks } from '../check/run'
 import type { Finding } from '../check/findings'
 import type { EdgeSegment } from '../check/terrainChecks'
 import { loadAreas } from '../wow/areas'
-import { animatedAssets, displayName, getAsset, type ModelAsset, releaseAssets, texturesBoundCount, updateMaterialAnimations, withParticleModels } from '../models/assets'
+import { animatedAssets, displayName, getAsset, loadAsset, type ModelAsset, releaseAssets, texturesBoundCount, updateMaterialAnimations, withParticleModels } from '../models/assets'
 import { baseType, withDoodadSet } from '../models/wmoSet'
 import { PropEffects } from '../world/PropEffects'
 import { castsNear, clearNearCasters, materialsNear, setFarCascade, setNearCascade } from '../world/shadowReach'
@@ -152,51 +143,60 @@ import { RoomAdmit } from '../world/roomAdmit'
 import { addRoomGate, beginRoomGates, endRoomGates, ROOM_MAX_GATED, setRoomFog } from '../world/roomGate'
 import { toModel } from '../world/wmoRoom'
 import { ParticleLayer } from '../world/ParticleLayer'
-import { CloudDome } from './CloudDome'
-import { stormBlend, WEATHER_GRADE } from '../wow/weather'
+import { WEATHER_GRADE } from '../wow/weather'
 import { WeatherLayer, type SplashGround } from '../world/WeatherLayer'
 import { editorPoint, serverSpot, teleportCommand, wmoOnlyTiles, type ServerSpot } from '../io/portCoords'
 import { AreaTriggerLayer, type TriggerShape } from '../world/areaTriggers'
+import { GraveyardLayer, type GraveyardShape } from '../world/GraveyardLayer'
 import type { TaxiHooks, TaxiPick, TaxiRouteShape, TaxiStopShape } from '../world/TaxiLayer'
 import type { Vec3 } from '../world/taxiRoute'
 import { antialiasAtStart } from './display'
 import { frameDue } from './frameLimit'
-import { GPU_PASSES, PerfMeter, SECTION, topModels, type ModelCost, type PerfReport } from './perfMeter'
+import { PerfMeter, SECTION, ShadowPassCalls, topCalls, topModels, type ModelCost, type PerfReport } from './perfMeter'
 import { GpuTimer } from './gpuTimer'
+import { updateTerrainOverlays, withOverlaysOff, type OverlayState } from '../terrain/terrainOverlays'
 import { GroupBoxes, ModelBoxes } from '../world/ModelBoxes'
 import { isHelper } from '../models/helpers'
-import { NavPreview, RANGE as NAV_RANGE, type PathResult, type ServerSource } from '../world/nav/NavPreview'
+import { NavPreview, RANGE as NAV_RANGE, type NavInput, type PathResult, type ServerSource } from '../world/nav/NavPreview'
 import type { MapInfo } from './MapDocument'
 import { SelectionOutline, type OutlineTarget } from './SelectionOutline'
 import { movableSelection, objectsInRect, publishMoved, selectObjects, selectedObjects, withGroups } from '../state/selection'
 import { meanPivot, turnAbout } from '../world/pivot'
-import { countHoles, fillHoles, snapToBlocks } from '../terrain/holes'
-import { fitHeights, type FitOptions } from '../terrain/fitGround'
+import type { FitOptions } from '../terrain/fitGround'
 
 import { nearScreenBox } from '../world/screenBox'
-import { TransformGizmo } from './TransformGizmo'
+import { TransformGizmo, type GizmoFit } from './TransformGizmo'
 import type { CullView } from '../world/instanceCull'
+import { newFrameView, type FrameView } from '../world/frameView'
 import { spawnKey, spawnMatrix } from '../world/SpawnLayer'
+import { GroundOverlayView } from '../world/groundOverlay'
 import { pickNearest } from '../world/pickNearest'
 import { InputsKey } from '../tools/inputsKey'
 import { pickTrigger, triggerWins } from '../world/teleport'
-import { teleportTo } from '../io/region'
+import { loadClientEffects, teleportTo } from '../io/region'
+import { importFromBlender, openInBlender, opensInBlender } from '../io/blender'
 import { SpawnActions } from './SpawnActions'
+import type { SpawnFloors } from '../session/spawns'
 import { TaxiEditing } from './TaxiEditing'
+import { TransportView, type SailOptions, type TransportHooks } from './TransportView'
+import type { TransportShape } from '../world/TransportLayer'
+import { LiftView, type LiftShape } from './LiftView'
 import { GizmoDrag } from './GizmoDrag'
 import { DocOverlay } from './docOverlay'
 import { SpawnPaths } from '../world/SpawnPaths'
 import { SpawnLinks } from '../world/SpawnLinks'
 import type { SpawnChange } from '../world/formations'
 import { poolMates } from '../world/pools'
-import { selectSpawn, type SpawnFields } from '../world/spawnEdits'
-import { AreaTriggers, CheckSpawnIDs, Factions, MapEntries, MapLights, RegionEdges, RegionHorizon, RegionInner, RegionShadows } from '../../../wailsjs/go/main/App'
+import { selectSpawn, spawnsAdd, type SpawnFields } from '../world/spawnEdits'
+import { AreaTriggers, CheckSpawnIDs, CheckWorldData, Factions, MapEntries, RegionEdges, RegionHorizon, RegionInner, RegionShadows } from '../wails/App'
 import { base64ToBytes } from '../io/base64'
 import { regionKey as regionKeyOf } from '../io/regionKey'
 import { clampUiScale } from '../ui/uiScale'
 import { copyItems, copyValue } from '../ui/copyId'
-import { firstKeyOf, keysOf } from '../ui/commands'
+import { firstKeyOf, isKeyOf, keysOf, pressed } from '../ui/commands'
 import { yieldToFrame } from './yieldToFrame'
+import { texName } from '../wow/texName'
+import { SESSION_MAP_REASON } from '../session/peers'
 
 /** A world view's side (#15): the whole map, 64 tiles. */
 const WORLD_SIDE = MAP_TILES * TILE_YARDS
@@ -206,11 +206,11 @@ const WORLD_MAX_DISTANCE = 2000
 const WORLD_STAND_IN = 8
 /** The fewest frames between two redraws of a world view's far shadow map for a scene change (`markShadows`). */
 const WORLD_FAR_FRAMES = 30
+/** What `shadowSceneChanged` saw change: the map's own casters, or textures and streamed models landing. */
+const SCENE_OWN = 1
+const SCENE_STREAMED = 2
 /** How far off the ground a world view opened without a view looks from, in yards. */
 const WORLD_FOCUS_DISTANCE = 400
-
-/** How many cells of level ground Fit ground keeps around a building before its ring (#210). */
-const FIT_APRON_CELLS = 2
 
 /** A block of the client's tiles, ready to open: its heights, paint and models in the editor's form. */
 export interface RegionOpen {
@@ -261,6 +261,39 @@ const ORTHO_HEIGHT = 1500
 /** The 3D camera's near plane (yd), and how far in it is pulled for a WMO wall closer than it reaches (#304). */
 const NEAR = 0.5
 const NEAR_MIN = 0.05
+/** The 3D camera's far plane at the least (yd), however small the map or short the view distance. */
+const FAR_MIN = 2000
+
+/** How far above the highest ground a minimap shot or a world-map zone (`renderTopDown`) frames, for the models standing on it (yd). */
+const SHOT_HEADROOM = 400
+/** How far below the shot's top its far plane reaches (yd): past the deepest ground a map may hold. */
+const SHOT_DEPTH = 20000
+
+/** Where the shadow cascades centre with no ground ahead of the camera (the sky), as a distance ahead in yards. */
+const SHADOW_NO_GROUND = 300
+/** The near cascade's half-extent bounds (yd): the ground ahead's distance, held to these. */
+const SHADOW_NEAR_MIN = 30
+const SHADOW_NEAR_MAX = 250
+/** The far cascade's half-extent is this many times the ground ahead's distance, held to the bounds after it (yd). */
+const SHADOW_FAR_SCALE = 6
+const SHADOW_FAR_MIN = 800
+const SHADOW_FAR_MAX = 2500
+/** How far ahead of the camera the far cascade centres, as a share of its extent at most. */
+const SHADOW_FAR_AHEAD = 0.6
+
+/** Nudges (arrow keys) of the same selection closer together than this (ms) merge into one undo step. */
+const NUDGE_MERGE_MS = 1500
+/** How far above the ground under its footprint a model's box may start and still count as standing on it (yd). */
+const GROUND_TOLERANCE = 0.25
+/** The most models a selection may hold for each to be checked for overlapping other props (the warn boxes). */
+const OVERLAP_CHECK_MAX = 16
+/** The transform gizmo's radius as a share of a model's larger footprint side, and of a group's reach from its pivot. */
+const GIZMO_MODEL_RADIUS = 0.55
+const GIZMO_GROUP_RADIUS = 1.05
+/** A player's eye height above where they stand (yd), and how `viewSpot` looks from it: pitch (radians) and distance (yd). */
+const EYE_HEIGHT = 1.7
+const SPOT_PITCH = 0.3
+const SPOT_DISTANCE = 12
 
 /** Straight down, for finding the ground below a point. */
 const DOWN = new THREE.Vector3(0, -1, 0)
@@ -321,6 +354,8 @@ export interface MapSnapshot {
 	reference: ReferenceImage | null
 	/** The map's paths (terrain/paths.ts), kept so they can be moved and applied again. */
 	paths: MapPath[]
+	/** What the paths' last applies in the map replaced (tools/pathRecord.ts, format 8, #395); absent or empty for none. */
+	pathApplies?: SavedApply[]
 	heights: Uint8Array
 	/** Four weights per splat texel (format 2). */
 	weights: Uint8Array
@@ -348,8 +383,48 @@ export interface MapSnapshot {
 	chunkDataKnown: boolean
 	/** The baked shadows' bits (format 6, terrain/bakedShadows.ts); null when the map has none of its own. */
 	shadows: Uint8Array | null
+	/** The map's own biomes (format 9, the Biome Brush, #958); absent or empty for none. */
+	biomes?: Biome[]
+	/** The biome map, a byte per cell (format 9, terrain/biomeMap.ts); absent or null when no cell has a biome. */
+	biomeMap?: Uint8Array | null
 	/** Format 1 maps only, converted on open: the eight global layers and their splats. */
 	legacy?: { layerTextures: string[]; splatA: Uint8Array; splatB: Uint8Array }
+}
+
+/**
+ * What the probes (frontend/probes) may reach of the engine's private parts, as `P.e.debug` or
+ * `window.__engine.debug` (#562). A probe reaches no other private member: tests/engineDebug.test.ts
+ * checks the probes' uses against DEBUG_MEMBERS (engine/engineDebug.ts), which lists these names. A
+ * member renamed or moved keeps its name here, so the probes keep working.
+ */
+export interface EngineDebug {
+	readonly ctx: ToolContext
+	readonly tools: Record<ToolId, Tool>
+	readonly rooms: WmoRooms
+	readonly env: Environment
+	/** The active tab's document. */
+	readonly doc: MapDocument
+	/** The 3D view's camera (the top-down view's is not in here). */
+	readonly persp: THREE.PerspectiveCamera
+	/** The pointer in normalized device coordinates, as the last pointer move set it. */
+	readonly ndc: THREE.Vector2
+	readonly particles: ParticleLayer
+	readonly weather: WeatherLayer
+	readonly spawnLabels: SpawnLabels
+	/** View › Ground overlay's sums per terrain (#950). */
+	readonly groundOverlay: GroundOverlayView
+	readonly clientLights: ClientLights | null
+	/** The time of day the sky shows (0 to 24), and its setter. */
+	readonly hour: number
+	setHour(hour: number): void
+	/** The viewport menus opened so far; a probe counts one up to make a late answer's menu stale. */
+	menuSeq: number
+	/** Draws one frame, as the loop does. */
+	frame(): void
+	/** Runs every frame through `wrap` (which calls `frame` to draw it) until the returned function is called. */
+	wrapFrame(wrap: (frame: () => void) => void): () => void
+	/** Opens the viewport's context menu for a right click `e` (a synthetic pointerup). */
+	openContextMenu(e: PointerEvent): void
 }
 
 /**
@@ -358,6 +433,8 @@ export interface MapSnapshot {
  */
 export class Engine {
 	readonly renderer: THREE.WebGLRenderer
+	/** The probes' typed way in (`EngineDebug`, #562). */
+	readonly debug: EngineDebug = this.makeDebug()
 	readonly scene = new THREE.Scene()
 	/** The 3D view's camera, which the controller drives. */
 	private persp: THREE.PerspectiveCamera
@@ -394,7 +471,12 @@ export class Engine {
 	private effects = new PropEffects()
 	/** The WMO room the camera is in (`world/wmoRoom.ts`). */
 	private rooms = new WmoRooms()
-	private roomGround = (x: number, z: number): number | null => (this.terrain.contains(x, z) && !this.terrain.isHole(x, z) ? this.terrain.heightAt(x, z) : null)
+	/** The ground under a WMO room's probe: the terrain, or off a region's block the world streamed around it (#897). */
+	private roomGround = (x: number, z: number): number | null => {
+		if (this.terrain.contains(x, z)) return this.terrain.isHole(x, z) ? null : this.terrain.heightAt(x, z)
+		const h = this.doc?.surround?.heightAt(x, z) ?? NaN
+		return Number.isNaN(h) ? null : h
+	}
 	/** The portal flood and room fog of the WMO the camera is in (`world/roomGate.ts`). */
 	private roomFlood = new RoomFlood()
 	/** Lets through the gate what stands in a room the flood reached (#156). */
@@ -428,9 +510,13 @@ export class Engine {
 		if (obj && (best === null || obj.point.y > best)) best = obj.point.y
 		return best
 	}
-	private clouds = new CloudDome()
-	/** The time the clouds last moved, to advance them by. */
-	private cloudsAt = 0
+	/** Lighting › Client Lighting: the client's light at the camera, its sky and clouds (ClientLighting.ts). */
+	private lighting: ClientLighting
+	/** The client's map list: the open map's Map.dbc ID and instance type (MapIdentity.ts). */
+	private maps = new MapIdentity(MapEntries, (e) => {
+		console.warn('The client’s map list could not be read', e)
+		setStatus('The client’s map list could not be read, so this map’s ID is unknown.', 6000)
+	})
 	private tmpColor = new THREE.Color()
 	/** Lighting › Weather Preview's drops around the camera. */
 	private weather = new WeatherLayer()
@@ -495,7 +581,7 @@ export class Engine {
 	private groupBoxes = new GroupBoxes()
 	/** The creatures' waypoint paths, for the active region. */
 	readonly paths = new SpawnPaths()
-	/** The selected creature's formation and, with View › Spawn pools, the pooled spawns' rings (#172). */
+	/** The selected creature's formation and, with Show › Spawn pools, the pooled spawns' rings (#172). */
 	readonly links = new SpawnLinks()
 	/** The other spawns of the selected spawn's pool, outlined in the pool colour (#172). */
 	private poolOutline = new SelectionOutline({ color: new THREE.Color(0.3, 0.75, 1) })
@@ -509,7 +595,7 @@ export class Engine {
 	currentHour(): number {
 		return this.hour
 	}
-	private prefs: Prefs | null = null
+	private prefs: Prefs = defaultPrefs()
 	private tools: Record<ToolId, Tool>
 	private activeToolId: ToolId | null = null
 	private activeTool: Tool | null = null
@@ -570,11 +656,13 @@ export class Engine {
 	/** The Path tool (#167), which the options bar reaches through `path`. */
 	private pathTool = new PathTool()
 	private spawnLabels: SpawnLabels
+	/** View › Ground overlay (#950): each terrain's sums of the creatures around its cells. */
+	private groundOverlay = new GroundOverlayView()
 	private gizmo = new TransformGizmo()
 	/** The drag of the selection's handles (GizmoDrag.ts). */
 	private gizmoDrag: GizmoDrag
-	/** Where a selected spawn's handles stand (updateSelectionVisuals). */
-	private spawnGizmoAt = new THREE.Vector3()
+	/** Where the handles stand this frame, on the selection or a selected spawn, reused (updateSelectionVisuals). */
+	private gizmoFit: GizmoFit = { at: new THREE.Vector3(), radius: 0, top: 0, scalable: true, movable: false, yaw: 0 }
 	private tmpBox = new THREE.Box3()
 	private otherBox = new THREE.Box3()
 	private tmpV = new THREE.Vector3()
@@ -622,6 +710,8 @@ export class Engine {
 	/** What is in view this frame, for culling the models and spawns (see world/instanceCull.ts). */
 	private cullView: CullView = { frustums: [], spheres: [], eye: new THREE.Vector3(), pxPerUnit: 1, cutoffPx: 0 }
 	private viewFrustum = new THREE.Frustum()
+	/** This frame's view for the per-frame layer updates (#563), filled by `fillFrameView` and the cull. */
+	private frameView: FrameView = newFrameView(this.ortho)
 	private viewProj = new THREE.Matrix4()
 	/** The two shadowed sun lights `cullInstances` walks, set once the environment is built. */
 	private shadowLights: THREE.DirectionalLight[] = []
@@ -635,6 +725,8 @@ export class Engine {
 		private canvas: HTMLCanvasElement,
 		private container: HTMLElement,
 	) {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias
+		const self = this
 		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: antialiasAtStart(), powerPreference: 'high-performance' })
 		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
 		this.renderer.toneMapping = THREE.NoToneMapping
@@ -644,6 +736,8 @@ export class Engine {
 		this.scene.background = new THREE.Color()
 		this.renderer.shadowMap.enabled = true
 		this.renderer.shadowMap.type = THREE.PCFShadowMap
+		// A model's opaque materials draw as one call into each shadow map (#926).
+		mergeShadowDraws(this.renderer)
 		// Far WMOs' textures are drawn into a layer array with it (#691).
 		setFarRenderer(this.renderer)
 		this.gpu = new GpuTimer(this.renderer.getContext())
@@ -652,6 +746,26 @@ export class Engine {
 		canvas.addEventListener('webglcontextlost', () => this.onContextLost(), { signal: this.abort.signal })
 		canvas.addEventListener('webglcontextrestored', () => this.onContextRestored(), { signal: this.abort.signal })
 		this.env = new Environment(this.scene)
+		this.lighting = new ClientLighting({
+			get doc() {
+				return self.doc
+			},
+			get terrain() {
+				return self.terrain
+			},
+			get env() {
+				return self.env
+			},
+			get scene() {
+				return self.scene
+			},
+			get persp() {
+				return self.persp
+			},
+			get camera() {
+				return self.camera
+			},
+		})
 		this.shadowLights = [this.env.key, this.env.far]
 		this.posedShadows = new PosedShadows(this.renderer, this.env.key)
 		// After PosedShadows, so the timing wraps its passes and copies too.
@@ -659,7 +773,7 @@ export class Engine {
 		this.scene.add(this.horizon.mesh)
 		this.scene.add(this.effects.group)
 		this.scene.add(this.particles.group)
-		this.scene.add(this.clouds.mesh)
+		this.scene.add(this.lighting.clouds.mesh)
 		this.scene.add(this.weather.group)
 		this.scene.add(this.boxes.lines, this.groupBoxes.lines)
 		this.scene.add(this.paths.group)
@@ -682,6 +796,12 @@ export class Engine {
 				const g = world.heightAt(x, z)
 				return Number.isNaN(g) ? this.controller.target.y : g
 			}
+			// Off a region's block the ground is the world streamed around it (#15), where it has loaded.
+			const around = this.doc?.surround
+			if (around && !this.terrain.contains(x, z)) {
+				const g = around.heightAt(x, z)
+				return Number.isNaN(g) ? this.controller.target.y : g
+			}
 			const h = this.terrain.heightAt(x, z)
 			return editor.waterEnabled ? Math.max(h, editor.waterLevel) : h
 		})
@@ -692,7 +812,7 @@ export class Engine {
 		// in Stormwind runs both above and below the streets; elsewhere above the higher of the two, so a
 		// roof is a floor too (#310). After a jump (a scene, a teleport) the probe runs for the new eye first.
 		this.controller.collisionFloor = (at, ground, jumped) => {
-			if (jumped) this.rooms.update(this.objects, at, this.roomGround)
+			if (jumped) this.rooms.update(this.objects, at, this.roomGround, this.doc.surroundObjects)
 			return roomFloor(!!this.rooms.current, this.rooms.floorAt(this.objects, at), ground)
 		}
 		// A WMO whose room data failed has no rooms, walls or floor until its retry (#515): say so, and log it.
@@ -704,8 +824,6 @@ export class Engine {
 		// A model whose collision failed is left out of the walkable ground; the status line counts them.
 		this.nav.collisions.onFail = (path, err) => logLine(`Walkable ground: the collision of ${path} didn't load: ${err instanceof Error ? err.message : err}`)
 
-		// eslint-disable-next-line @typescript-eslint/no-this-alias
-		const self = this
 		this.spawnActions = new SpawnActions({
 			get documents() {
 				return self.documents
@@ -750,6 +868,74 @@ export class Engine {
 			sceneView: () => self.sceneView(),
 			setSceneView: (v) => self.setSceneView(v),
 		})
+		this.transports = new TransportView({
+			get doc() {
+				return self.doc
+			},
+			get camera() {
+				return self.camera
+			},
+			get persp() {
+				return self.persp
+			},
+			get raycaster() {
+				return self.raycaster
+			},
+			get ndc() {
+				return self.ndc
+			},
+			get controller() {
+				return self.controller
+			},
+			get timer() {
+				return self.timer
+			},
+			openMapId: () => self.openMapId(),
+			sceneView: () => self.sceneView(),
+			setSceneView: (v) => self.setSceneView(v),
+		})
+		this.lifts = new LiftView({
+			get doc() {
+				return self.doc
+			},
+			get timer() {
+				return self.timer
+			},
+		})
+		this.reference = new ReferencePlacement({
+			get doc() {
+				return self.doc
+			},
+			get documents() {
+				return self.documents
+			},
+			get terrain() {
+				return self.terrain
+			},
+			get history() {
+				return self.history
+			},
+			get ortho() {
+				return self.ortho
+			},
+			get ndc() {
+				return self.ndc
+			},
+			get container() {
+				return self.container
+			},
+			get canvas() {
+				return self.canvas
+			},
+			get topDown() {
+				return self.topDown
+			},
+			get minimapShot() {
+				return self.minimapShot !== null
+			},
+			setHeights: (next, label) => self.setHeights(next, label),
+			editMask: (label, fn) => self.editMask(label, fn),
+		})
 		this.gizmoDrag = new GizmoDrag({
 			gizmo: self.gizmo,
 			get raycaster() {
@@ -786,7 +972,7 @@ export class Engine {
 			selectedObject: () => self.selectedObject(),
 			selectionPivot: (targets) => self.selectionPivot(targets),
 		})
-		this.scene.add(this.taxi.layer.group)
+		this.scene.add(this.taxi.layer.group, ...this.transports.groups, ...this.lifts.groups, this.graveyardLayer.group)
 		this.ctx = {
 			get terrain() {
 				return self.terrain
@@ -815,7 +1001,7 @@ export class Engine {
 			holeWalls: new HoleWalls(),
 			surface: (exclude?: Set<number>) => self.surfaceHit(exclude),
 			floor: (exclude?: Set<number>) => self.floorHit(exclude),
-			pressure: () => (self.prefs?.tabletSupport ? self.penPressure : 1),
+			pressure: () => (self.prefs.tabletSupport ? self.penPressure : 1),
 			radiusPressure: () => self.radiusPressure(),
 			cameraYaw: () => self.controller.yaw,
 		}
@@ -840,6 +1026,7 @@ export class Engine {
 			select: this.selectTool,
 			sculpt: new SculptTool(),
 			paint: new PaintTool(),
+			biome: new BiomeBrushTool({ doodads: this.doodadTool }),
 			road: new RoadTool(),
 			water: new WaterTool(),
 			place: this.placeTool,
@@ -866,7 +1053,11 @@ export class Engine {
 		this.spawnLabels.blocked = (to) => this.sightBlocked(to)
 		// The names take their colour from the faction's reaction (#134), once the client's tables are read.
 		Factions()
-			.then((list) => this.spawnLabels.setReactions(new Map((list ?? []).map((f) => [f.id, f]))))
+			.then((list) => {
+				this.spawnLabels.setReactions(new Map((list ?? []).map((f) => [f.id, f])))
+				// Show › Spawn colours by reaction (#949) reads the same table.
+				this.applyLayerVisibility(this.prefs)
+			})
 			.catch((err) => console.warn('faction reactions not read', err))
 		this.resize()
 		this.newDocument(256, 'ocean', 0)
@@ -879,12 +1070,76 @@ export class Engine {
 		let last = -Infinity
 		const loop = (now: number) => {
 			this.raf = requestAnimationFrame(loop)
-			// Graphics › FPS limit (#24): a frame waits for its interval; the timer's next delta covers the skipped ones.
-			if (!frameDue(now, last, this.prefs?.fpsLimit ?? 0)) return
+			// Preferences › Graphics › FPS limit (#24): a frame waits for its interval; the timer's next delta covers the skipped ones.
+			if (!frameDue(now, last, this.prefs.fpsLimit)) return
 			last = now
 			if (!this.contextLost) this.frame()
 		}
 		loop(performance.now())
+	}
+
+	private makeDebug(): EngineDebug {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias
+		const self = this
+		return {
+			get ctx() {
+				return self.ctx
+			},
+			get tools() {
+				return self.tools
+			},
+			get rooms() {
+				return self.rooms
+			},
+			get env() {
+				return self.env
+			},
+			get doc() {
+				return self.doc
+			},
+			get persp() {
+				return self.persp
+			},
+			get ndc() {
+				return self.ndc
+			},
+			get particles() {
+				return self.particles
+			},
+			get weather() {
+				return self.weather
+			},
+			get spawnLabels() {
+				return self.spawnLabels
+			},
+			get groundOverlay() {
+				return self.groundOverlay
+			},
+			get clientLights() {
+				return self.lighting.lights
+			},
+			get hour() {
+				return self.hour
+			},
+			setHour: (hour) => {
+				self.hour = hour
+			},
+			get menuSeq() {
+				return self.menuSeq
+			},
+			set menuSeq(n) {
+				self.menuSeq = n
+			},
+			frame: () => self.frame(),
+			wrapFrame: (wrap) => {
+				const inner = self.frame
+				const draw = () => inner.call(self)
+				self.frame = () => wrap(draw)
+				// Back to the class's own, so a later wrap of the prototype's (P.time) sees the calls again.
+				return () => void Reflect.deleteProperty(self, 'frame')
+			},
+			openContextMenu: (e) => self.openContextMenu(e),
+		}
 	}
 
 	/** Stops the loop `start` began; `frame()` still draws when called. The probes' page drives its own frames (#233). */
@@ -927,6 +1182,7 @@ export class Engine {
 		this.abort.abort()
 		this.resizeObs.disconnect()
 		this.controller.dispose()
+		this.symmetryGuide.dispose()
 		this.outline.dispose()
 		this.doomOutline.dispose()
 		this.hoverOutline.dispose()
@@ -936,7 +1192,7 @@ export class Engine {
 		this.horizon.dispose()
 		this.effects.dispose()
 		this.particles.dispose()
-		this.clouds.dispose()
+		this.lighting.dispose()
 		this.weather.dispose()
 		this.boxes.dispose()
 		this.groupBoxes.dispose()
@@ -945,8 +1201,17 @@ export class Engine {
 		this.poolOutline.dispose()
 		for (const d of this.documents) d.dispose()
 		this.triggerLayer.dispose()
+		this.graveyardLayer.dispose()
 		this.taxi.dispose()
+		this.transports.dispose()
+		this.lifts.dispose()
 		this.nav.dispose()
+		this.gizmo.dispose()
+		for (const t of Object.values(this.tools)) t.dispose?.()
+		this.ctx.holeWalls.dispose()
+		this.lookTex?.dispose()
+		this.brushImgTex?.dispose()
+		this.minimapTarget?.dispose()
 		this.gpu.dispose()
 		setFarRenderer(null)
 		this.renderer.dispose()
@@ -1030,7 +1295,7 @@ export class Engine {
 
 	/** The pen's share of the brush radius while "Pen pressure sizes the brush" is on (#42), else 1. */
 	private radiusPressure(): number {
-		return this.prefs?.tabletSupport && this.prefs.tabletRadius ? Math.max(0.05, Math.min(1, this.penPressure)) : 1
+		return this.prefs.tabletSupport && this.prefs.tabletRadius ? Math.max(0.05, Math.min(1, this.penPressure)) : 1
 	}
 
 	private updatePointer(e: PointerEvent) {
@@ -1044,11 +1309,16 @@ export class Engine {
 	/** The pointer moved since the last pick, for Camera › Locked cursor (#19). */
 	private pointerMoved = false
 
+	/** How far the active camera sees (its far plane, yd): ground past it is neither drawn nor picked. */
+	private viewReach(): number {
+		return this.topDown ? this.ortho.far : this.persp.far
+	}
+
 	private pick() {
 		this.raycaster.setFromCamera(this.ndc, this.camera)
 		// The Hole mode aims at holes too (to fill them), so its ray stops where the ground would be.
 		const solid = editor.tool === 'sculpt' && editor.sculptMode === 'hole'
-		this.hit = this.terrain.raycast(this.raycaster.ray, this.hitVec, 4000, solid) ? this.hitVec : null
+		this.hit = this.terrain.raycast(this.raycaster.ray, this.hitVec, this.viewReach(), solid) ? this.hitVec : null
 		// The spawn brush stands its creatures on the floor under the cursor, a cave's or a dungeon's too (#660).
 		if (editor.tool === 'doodad' && editor.doodadMode === 'creatures') {
 			const f = this.floorHit()
@@ -1099,18 +1369,18 @@ export class Engine {
 		window.addEventListener('keydown', (e) => e.key === 'Alt' && (this.altHeld = true), sig)
 		window.addEventListener('keyup', (e) => e.key === 'Alt' && (this.altHeld = false), sig)
 		window.addEventListener('blur', () => (this.altHeld = this.tiltHeld = false), sig)
-		// Z held turns the wheel into tilt; not while typing (a z in a text field) or with Ctrl (undo).
+		// Z (the placeTilt row's key, #711) held turns the wheel into tilt; not while typing (a z in a text field) or with Ctrl (undo).
 		window.addEventListener(
 			'keydown',
 			(e) => {
-				if (e.code !== 'KeyZ' || e.ctrlKey || e.metaKey || e.altKey) return
+				if (e.altKey || !pressed('placeTilt', e)) return
 				const t = e.target as HTMLElement | null
 				if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
 				this.tiltHeld = true
 			},
 			sig,
 		)
-		window.addEventListener('keyup', (e) => e.code === 'KeyZ' && (this.tiltHeld = false), sig)
+		window.addEventListener('keyup', (e) => isKeyOf('placeTilt', e) && (this.tiltHeld = false), sig)
 		// Z+scroll tilts the selected models, or the placement preview, 5° per notch (Shift+Z+scroll rolls them).
 		// Ctrl+scroll rotates the placement preview (15° per notch), Shift+scroll scales it. Its height is
 		// PgUp / PgDn and its offset the arrows (PlaceTool.onKey): Alt is the pipette, so Alt+scroll clashed.
@@ -1177,7 +1447,7 @@ export class Engine {
 				if (e.button !== 0) return
 				// A world view is looked at, not edited (#15): Edit Here opens a block for the tools.
 				if (this.doc.world) return
-				// The path test (View › Test a Path) takes the clicks before any tool.
+				// The path test (Show › Test a Path) takes the clicks before any tool.
 				if (this.navPick) {
 					const s = this.surfaceHit()
 					if (s) this.navPathPoint(s.point)
@@ -1190,9 +1460,23 @@ export class Engine {
 				}
 				// The Flight Paths window takes a click on a stop or a route point, or one that draws a point.
 				if (this.taxi.press(e)) return
+				// World › Graveyards takes a click on a graveyard's cross (#947).
+				if (this.graveyardPress()) return
+				// World › Transports takes a click on a transport's route or dock (#954).
+				if (this.transports.press()) return
 				// While the reference image is being placed, the top-down view's presses drag it (#184).
-				if (this.referencePress(e)) return
+				if (this.reference.press(e)) return
 				if (this.startGizmoDrag()) return
+				// Symmetry › Pick centre (#182) takes the next click on the ground as the centre.
+				if (ui.symmetryPick) {
+					this.pick()
+					if (this.hit) {
+						const c = (editor.symmetry.center = snapCenter(this.hit.x, this.hit.z, this.terrain.cellSize))
+						setStatus(`Symmetry centre set to ${c.x.toFixed(1)}, ${c.z.toFixed(1)}.`, 3000)
+					}
+					ui.symmetryPick = false
+					return
+				}
 				// Alt+click is the pipette: a model's type to place, or the ground's texture to paint with.
 				if (e.altKey && (editor.tool === 'select' || editor.tool === 'place')) {
 					this.raycaster.setFromCamera(this.ndc, this.camera)
@@ -1241,11 +1525,11 @@ export class Engine {
 					this.taxi.moveDrag()
 					return
 				}
-				if (this.refDrag) {
-					this.moveReferenceDrag(e)
+				if (this.reference.dragging) {
+					this.reference.moveDrag(e)
 					return
 				}
-				this.referenceHover()
+				this.reference.hover()
 				if (this.gizmo.visible && !this.leftDown && !this.controller.isDragging) {
 					this.raycaster.setFromCamera(this.ndc, this.camera)
 					const h = this.gizmo.pick(this.raycaster)
@@ -1274,8 +1558,8 @@ export class Engine {
 					this.taxi.endDrag()
 					return
 				}
-				if (e.button === 0 && this.refDrag) {
-					this.endReferenceDrag()
+				if (e.button === 0 && this.reference.dragging) {
+					this.reference.endDrag()
 					return
 				}
 				if (e.button !== 0 || !this.leftDown) return
@@ -1350,15 +1634,19 @@ export class Engine {
 		const dt = Math.min(this.timer.getDelta(), 0.1)
 		const time = this.timer.getElapsed()
 		const m = this.meter
-		m.setOn(!!this.prefs?.perfOverlay || this.perfWaiters.length > 0)
+		const metering = m.on
+		m.setOn(this.prefs.perfOverlay || this.perfWaiters.length > 0)
+		if (m.on && !metering) this.shadowPasses.newWindow()
 		// The overlay starts on "Measuring…" the next time, not on old numbers.
-		if (!this.prefs?.perfOverlay && stats.perf) stats.perf = null
+		if (!this.prefs.perfOverlay && stats.perf) stats.perf = null
 		m.begin()
 		if (m.on) this.gpu.poll()
 		this.simulate(dt, time)
-		this.draw(dt)
+		if (m.on) this.shadowPasses.beginFrame()
+		this.draw()
 		const calls = this.drawnCalls
 		const triangles = this.drawnTriangles
+		if (m.on) this.shadowPasses.endFrame()
 		if (m.end()) this.publishPerf(calls, triangles)
 
 		this.frames++
@@ -1367,11 +1655,12 @@ export class Engine {
 			stats.drawCalls = calls
 			stats.triangles = triangles
 			stats.objects = this.objects.objects.size
+			stats.creatures = this.doc.spawnLayer.creatureCount
 			// A world view's pick aims at its hidden stand-in, so its streamed ground under the cursor is found here.
 			const world = this.doc.world
 			const at = world ? this.worldCursor() : this.hit
 			stats.cursor = at ? { x: at.x, y: at.y, z: at.z } : null
-			stats.detail = !this.prefs?.detailInfo ? null : world ? this.worldDetailInfo(at) : this.detailInfo()
+			stats.detail = !this.prefs.detailInfo ? null : world ? this.worldDetailInfo(at) : this.detailInfo()
 			const hoverArea = editor.tool === 'mapdata' ? this.hoverArea() : ''
 			if (stats.hoverArea !== hoverArea) stats.hoverArea = hoverArea
 			const c = this.controller
@@ -1393,6 +1682,8 @@ export class Engine {
 	/** The scene's draw calls and triangles of the last `draw`, before its outline passes. */
 	private drawnCalls = 0
 	private drawnTriangles = 0
+	/** The shadow passes' share of `drawnCalls`, counted while the meter is on (#692). */
+	private shadowPasses = new ShadowPassCalls()
 
 	/**
 	 * Readies everything the next draw shows from `this.camera`: the camera and sky, picking and the
@@ -1406,8 +1697,12 @@ export class Engine {
 		this.controller.setWalk(ui.walkCamera && !this.topDown)
 		this.controller.update(dt)
 		this.updateWorld()
+		this.updateSurround()
 		this.taxi.updateFlight()
+		this.transports.updateSail()
+		this.lifts.update()
 		this.updateTopDown()
+		this.fillFrameView(dt, time)
 		this.updateEnvironment(dt, time)
 		m.mark(SECTION['Camera and sky'])
 
@@ -1415,7 +1710,7 @@ export class Engine {
 		else if (this.pointerInside && !this.controller.isDragging) {
 			// Locked cursor (Noggit Red's): a brush's ground point stays put while the camera moves, and
 			// follows only the mouse. The other tools still pick under the cursor every frame.
-			if (!(this.prefs?.lockedCursor && this.activeTool?.usesBrush && this.hit && !this.pointerMoved)) this.pick()
+			if (!(this.prefs.lockedCursor && this.activeTool?.usesBrush && this.hit && !this.pointerMoved)) this.pick()
 			this.pointerMoved = false
 		} else if (!this.leftDown) this.hit = null
 		this.updatePipetteCursor()
@@ -1425,6 +1720,8 @@ export class Engine {
 		if (this.leftDown) tool.tick?.(this.ctx, dt, this.hit)
 		this.placeTool.hidePreview = this.altHeld
 		tool.frame?.(this.ctx, this.hit)
+		// The symmetry's axes or spokes over the ground while a tool that mirrors its strokes is active (#182).
+		this.symmetryGuide.update(this.scene, this.terrain, editor.symmetry, !this.doc.world && !this.minimapShot && symmetryApplies(editor), dt)
 		// A drag moves models on every pointer move; the Inspector's copy follows once a frame.
 		publishMoved(this.objects)
 		publishViewportHint()
@@ -1433,7 +1730,8 @@ export class Engine {
 		this.syncPalette()
 		const u = this.terrain.material.uniforms
 		this.updateLookTexture(u, time)
-		u.brushVisible.value = tool.usesBrush && this.hit ? 1 : 0
+		const ov = this.overlays
+		ov.brushVisible = tool.usesBrush && this.hit ? 1 : 0
 		// The ring shows the radius the pen's pressure gives the brush tools (#42).
 		const r0 = editor.brush.radius * (tool instanceof BrushTool ? this.radiusPressure() : 1)
 		const radius = editor.tool === 'road' ? Math.max(1.5, r0 * 0.5) : r0
@@ -1446,28 +1744,31 @@ export class Engine {
 		u.brushRadius.value = radius
 		u.brushSquare.value = square ? 1 : 0
 		this.updateBrushImageCursor(u, tool)
-		u.gridVisible.value = editor.grid ? 1 : 0
-		u.unpaintable.value = this.prefs?.showUnpaintable && editor.tool === 'paint' && editor.paintMode === 'texture' ? editor.paintLayer : -1
-		u.climbCos.value = this.prefs?.climbView ? Math.cos((this.prefs.climbAngle * Math.PI) / 180) : 0
+		ov.gridVisible = editor.grid ? 1 : 0
+		ov.unpaintable = this.prefs.showUnpaintable && editor.tool === 'paint' && editor.paintMode === 'texture' ? editor.paintLayer : -1
+		ov.climbCos = this.prefs.climbView ? Math.cos((this.prefs.climbAngle * Math.PI) / 180) : 0
 		this.updateNav()
-		u.contourStep.value = this.prefs?.showContours ? this.prefs.contourStep : 0
-		u.chunkLineWorld.value = editor.chunkLines ? CHUNK_CELLS * this.terrain.cellSize : 0
+		ov.contourStep = this.prefs.showContours ? this.prefs.contourStep : 0
+		ov.chunkLineWorld = editor.chunkLines ? CHUNK_CELLS * this.terrain.cellSize : 0
 		this.updateHoverChunk(u.chunkHover.value as THREE.Vector4)
 		const md = editor.mapDataMode
 		this.terrain.setMapDataOverlay(editor.tool !== 'mapdata' ? 0 : md === 'area' ? 1 : md === 'impassable' ? 2 : md === 'noTufts' ? 3 : 4)
 		this.terrain.setMapDataZone(editor.mapDataClear ? 0 : editor.mapDataArea)
+		// View › Ground overlay (#950): the ground by the creatures around it; a world view's streamed tiles have none.
+		this.groundOverlay.update(this.doc.world ? 'off' : this.prefs.groundOverlay, this.prefs.groundStray, this.terrain, this.doc.spawnLayer, this.maps.idOf(this.doc))
 		// Strong red while editing the mask; faint while painting so results stay visible.
 		const painting = editor.tool === 'paint' || editor.tool === 'road'
-		u.maskVisible.value = !painting ? 0 : editor.tool === 'paint' && editor.paintMode === 'mask' ? 0.45 : ui.maskActive ? 0.15 : 0
+		ov.maskVisible = !painting ? 0 : editor.tool === 'paint' && editor.paintMode === 'mask' ? 0.45 : ui.maskActive ? 0.15 : 0
+		updateTerrainOverlays(u, ov)
 		this.updateSelectionUniforms(time)
-		this.updateReference()
+		this.reference.update()
 		// The preview's rock on steep slopes is the map's rock role (the palette's slot 3 without one).
 		u.cliffAuto.value = editor.autoCliff ? 1 : 0
 		u.rockLayer.value = editor.roles.rock === NO_ROLE ? 3 : editor.roles.rock
 		u.waterLevel.value = editor.waterLevel
 		u.waterEnabled.value = editor.waterEnabled ? 1 : 0
 		this.water.level = editor.waterLevel
-		this.water.visible = editor.waterEnabled && this.prefs?.showWater !== false
+		this.water.visible = editor.waterEnabled && this.prefs.showWater
 		this.doc.liquidRenderer.setLayer(editor.tool === 'water' && !editor.water.allLayers ? Math.max(0, editor.water.layer | 0) : -1)
 		this.doc.liquidRenderer.update()
 		if (this.wowRevision !== wow.revision) {
@@ -1497,18 +1798,23 @@ export class Engine {
 			)
 		}
 		this.objects.update()
-		this.boxes.update(this.objects, this.prefs?.showBoxes === true, this.terrain.heightsVersion)
+		this.doc.surroundObjects?.update()
+		this.boxes.update(this.objects, this.prefs.showBoxes, this.terrain.heightUploadVersion)
 		this.updateTriggers()
-		this.taxi.update(this.prefs?.showFlightPaths === true, this.topDown)
-		this.groupBoxes.update(this.objects, editor.selectedIds, this.terrain.heightsVersion, ui.historyVersion)
+		this.taxi.update(this.prefs.showFlightPaths, this.topDown)
+		this.transports.update(this.prefs.showTransports, this.topDown)
+		this.graveyardLayer.group.visible = this.graveyardPicked !== null && !this.topDown
+		this.groupBoxes.update(this.objects, editor.selectedIds, this.terrain.heightUploadVersion, ui.historyVersion)
 		m.mark(SECTION.Objects)
 		// Lights first: culling keeps what can throw the shadowed lights' shadows.
-		this.effects.enabled = this.prefs?.propEffects !== false
-		this.effects.particles = this.prefs?.particles !== false
-		this.effects.update(this.objects, time, this.controller.target, this.env.state.night, this.terrain.heightsVersion)
+		this.effects.enabled = this.prefs.propEffects
+		this.effects.particles = this.prefs.particles
+		// The world streamed around a region lights and burns from the same pool, rooms and particles as its block (#897).
+		const around = this.doc.surroundObjects
+		this.effects.update(this.objects, time, this.controller.target, this.env.state.night, this.terrain.heightUploadVersion, around)
 		this.updateClientPoints()
 		m.mark(SECTION['Lights and flames'])
-		this.rooms.update(this.objects, this.camera.position, this.roomGround)
+		this.rooms.update(this.objects, this.camera.position, this.roomGround, around)
 		this.updateNear()
 		// The room gate and the culling both read this frame's view-projection; the camera has stopped moving.
 		this.camera.updateMatrixWorld()
@@ -1527,13 +1833,13 @@ export class Engine {
 		m.mark(SECTION['Ground effects'])
 		this.updateBakedShadows()
 		const sel = editor.selectedSpawn
-		this.paths.update(this.doc.spawnLayer, sel ? this.spawnKeyOf(sel) : null, editor.selectedWaypoint, !!this.prefs?.showAllPaths)
-		this.links.update(this.doc.spawnLayer, sel, !!this.prefs?.showPools)
+		this.paths.update(this.doc.spawnLayer, sel ? this.spawnKeyOf(sel) : null, editor.selectedWaypoint, this.prefs.showAllPaths)
+		this.links.update(this.doc.spawnLayer, sel, this.prefs.showPools)
 		m.mark(SECTION['Paths and baked shadows'])
 		this.animateModels(time)
 		m.mark(SECTION.Animation)
-		this.updateParticles(dt, time)
-		this.updateWeather(time)
+		this.updateParticles()
+		this.updateWeather()
 		m.mark(SECTION.Particles)
 		this.updateSelectionVisuals()
 		this.updateDoomVisuals()
@@ -1543,15 +1849,47 @@ export class Engine {
 		this.markShadows()
 	}
 
+	/**
+	 * Fills `frameView` for this frame once the camera has stopped moving: the camera and where it
+	 * stands, the clocks and the view's size. The cull adds the room's gate. No allocation.
+	 */
+	private fillFrameView(dt: number, time: number) {
+		const v = this.frameView
+		v.camera = this.camera
+		v.eye.copy(this.camera.position)
+		v.viewEye.copy(this.viewEye())
+		v.target.copy(this.controller.target)
+		v.frustum = this.viewFrustum
+		v.spawnsThroughWalls = this.prefs.spawnsThroughWalls
+		v.topDown = this.topDown
+		v.time = time
+		v.animMs = this.prefs.animations ? time * 1000 : 0
+		v.now = performance.now()
+		v.dt = dt
+		v.width = this.container.clientWidth
+		v.height = this.container.clientHeight
+		const c = this.renderer.domElement
+		v.bufferWidth = c.width
+		v.bufferHeight = c.height
+	}
+
 	/** Draws what `simulate` readied to the canvas: the scene, the spawn labels and the outline passes. */
-	private draw(dt: number) {
+	private draw() {
 		const m = this.meter
 		// The far WMOs' texture layers that came in since the last frame (#691).
 		drawFarLayers()
 		if (m.on) this.gpu.begin(1)
-		this.renderer.render(this.scene, this.camera)
+		// A culled WMO lists only its materials in view for this pass (#935).
+		useViewGroups(true)
+		try {
+			this.renderer.render(this.scene, this.camera)
+		} finally {
+			useViewGroups(false)
+		}
+		// The new models' shaders, compiled before the camera turns to them (#903).
+		precompileFresh(this.renderer, this.scene, this.camera)
 		m.mark(SECTION['Render (CPU)'])
-		this.spawnLabels.update(this.doc.spawnLayer, this.camera, this.camera.position, this.container.clientWidth, this.container.clientHeight, dt)
+		this.spawnLabels.update(this.frameView, this.doc.spawnLayer)
 		m.mark(SECTION['Spawn labels'])
 		// The counters describe the last render call, so read the scene's before the outline passes.
 		this.drawnCalls = this.renderer.info.render.calls
@@ -1619,26 +1957,39 @@ export class Engine {
 				this.roomGate.push(this.roomGateFrustums[i])
 			}
 			v.gate = this.roomGate
-			v.gateExempt = room.id
 			v.gateAdmits = this.roomAdmits
 		} else {
 			v.gate = null
 			v.gateAdmits = null
 		}
+		const fv = this.frameView
+		fv.gate = v.gate
+		fv.gateAdmits = v.gateAdmits
+		fv.roomId = room?.id ?? -1
+		fv.roomAround = !!room && room.layer !== this.objects
 		this.terrain.gate(v.gate)
 		v.eye.copy(this.camera.position)
 		// Pixels per unit at a distance of one. The top-down camera stands ORTHO_HEIGHT above the ground,
 		// so its constant pixels per unit is scaled by that distance.
 		v.pxPerUnit = this.topDown ? (this.container.clientHeight / (2 * this.ortho.top)) * ORTHO_HEIGHT : this.container.clientHeight / (2 * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2))
-		v.cutoffPx = this.prefs?.cullSmallModels === false ? 0 : SMALL_MODEL_PX
+		v.cutoffPx = this.prefs.cullSmallModels ? SMALL_MODEL_PX : 0
 		v.lodPx = LOD_PX
 		// A world view draws the doodads as far as the game does (#15); a region keeps every one in sight to edit.
 		v.doodadReach = !!this.doc.world
+		// The gate leaves the camera's building alone in its own layer: the two layers' ids overlap (#897).
+		v.gateExempt = room && room.layer === this.objects ? room.id : undefined
 		this.objects.cull(v)
+		// The world around a region's block draws its doodads as far as the game does, as a world view's.
+		const around = this.doc.surroundObjects
+		if (around) {
+			v.doodadReach = true
+			v.gateExempt = room && room.layer === around ? room.id : undefined
+			around.cull(v)
+		}
 		// Spawns show through a room's walls by preference (#150): the camera often sits inside a building
 		// while the author works on the creatures around it.
 		const gate = v.gate
-		if (this.prefs?.spawnsThroughWalls !== false) v.gate = null
+		if (this.prefs.spawnsThroughWalls) v.gate = null
 		this.doc.spawnLayer.cull(v)
 		v.gate = gate
 	}
@@ -1652,11 +2003,12 @@ export class Engine {
 	private animateModels(time: number) {
 		// With animations off, a model still holds the first frame of its idle (or posed) loop rather
 		// than the bind pose, which for many creatures is a T-pose. It is posed once, at time 0.
-		const still = this.prefs?.animations === false
+		const still = !this.prefs.animations
 		const ms = still ? 0 : time * 1000
 		const prefab = editor.tool === 'place' ? editor.prefab : ''
 		const doodads = editor.tool === 'doodad'
 		const spawns = this.doc.spawnLayer
+		const around = this.doc.surroundObjects
 		// Moving textures (waterfalls, lava) and changing colours (glows, shimmers) follow the same clock;
 		// with animations off they hold still.
 		// A pose, or a moving material whose shadow changed, of a model in the near cascade's box redraws
@@ -1664,7 +2016,7 @@ export class Engine {
 		if (updateMaterialAnimations(ms) && materialsNear()) this.nearPosed = true
 		for (const [type, a] of animatedAssets) {
 			if (still && a.anim!.posedAt === 0) continue
-			if (ui.pasting || type === prefab || (doodads && this.doodadTool.previewing(type)) || this.objects.hasVisible(type) || spawns.drawsType(type)) {
+			if (ui.pasting || type === prefab || (doodads && this.doodadTool.previewing(type)) || this.objects.hasVisible(type) || around?.hasVisible(type) || spawns.drawsType(type)) {
 				a.anim!.update(ms)
 				if (a.skeleton && castsNear(a.skeleton)) this.nearPosed = true
 			}
@@ -1672,9 +2024,9 @@ export class Engine {
 	}
 
 	/** Runs the models' particles on the animations' clock, after the bones they ride are posed. */
-	private updateParticles(dt: number, time: number) {
+	private updateParticles() {
 		const p = this.particles
-		p.enabled = this.prefs?.particles !== false
+		p.enabled = this.prefs.particles
 		p.ground = this.particleGround
 		// Lit particles take the sky light and the sun on a surface facing up, as the terrain shades.
 		const tu = this.terrain.material.uniforms
@@ -1682,18 +2034,7 @@ export class Engine {
 		p.light.copy(tu.skyAmbient.value as THREE.Color).add(this.tmpColor.copy(tu.sunColor.value as THREE.Color).multiplyScalar(sun))
 		p.light.setRGB(Math.min(1, p.light.r), Math.min(1, p.light.g), Math.min(1, p.light.b))
 		// With animations off the tracks hold at the loop's start, as the bones do, but the particles still fly.
-		p.update(
-			this.objects,
-			this.doc.spawnLayer,
-			dt,
-			this.prefs?.animations === false ? 0 : time * 1000,
-			this.camera,
-			this.viewFrustum,
-			this.cullView.gate ?? null,
-			this.rooms.current?.id ?? -1,
-			this.prefs?.spawnsThroughWalls !== false,
-			this.cullView.gateAdmits ?? null,
-		)
+		p.update(this.frameView, this.objects, this.doc.spawnLayer, this.doc.surroundObjects)
 	}
 
 	/**
@@ -1733,14 +2074,14 @@ export class Engine {
 			return
 		}
 		this.scene.fog = this.fogEnabled && !this.topDown ? new THREE.Fog(this.env.state.horizon.clone(), this.fogNear, this.fogFar) : null
-		this.persp.far = Math.max(2000, w * 4 * d)
+		this.persp.far = Math.max(FAR_MIN, w * 4 * d)
 		this.persp.updateProjectionMatrix()
 	}
 
 	/** Time of day, sky and lighting; feeds the terrain/water shaders. */
 	private updateEnvironment(dt: number, time: number) {
 		const p = this.prefs
-		if (p?.dayCycle) this.hour = (this.hour + (dt * 24) / (Math.max(0.5, p.cycleMinutes) * 60)) % 24
+		if (p.dayCycle) this.hour = (this.hour + (dt * 24) / (Math.max(0.5, p.cycleMinutes) * 60)) % 24
 		const env = this.env
 		env.update(this.hour, time, this.camera)
 		const s = env.state
@@ -1754,12 +2095,15 @@ export class Engine {
 		// hour, and the editor's fog fades into it; the client's light keeps its own fog colour.
 		const skyless = this.noSky()
 		this.env.sky.visible = !skyless
-		this.applyClientLight(time, skyless)
+		const lightId = this.prefs.clientLighting && wow.loaded ? this.openMapId() : null
+		const clientLit = this.lighting.update(lightId, this.hour, time, this.prefs.clouds && !this.topDown && !skyless)
 		;(this.scene.background as THREE.Color).copy(skyless ? EARTH : s.horizon)
-		if (fog) fog.color.copy(skyless && !this.terrain.material.uniforms.clientLit.value ? EARTH : s.horizon)
-		this.horizon.update(this.doc.id, this.doc.meta.region, !!this.prefs?.showHorizon && wow.loaded && !this.topDown, s.horizon)
-		// A world view's horizon is its own, past the tiles it streams (#15).
-		this.doc.world?.showHorizon(!!this.prefs?.showHorizon && !this.topDown, s.horizon)
+		if (fog) fog.color.copy(skyless && !clientLit ? EARTH : s.horizon)
+		// A world view's horizon is its own, past the tiles it streams, and so is a region's with the world around it (#15).
+		const around = this.doc.surround
+		this.horizon.update(this.doc.id, this.doc.meta.region, this.prefs.showHorizon && wow.loaded && !this.topDown && !around, s.horizon)
+		this.doc.world?.showHorizon(this.prefs.showHorizon && !this.topDown, s.horizon)
+		around?.showHorizon(this.prefs.showHorizon && !this.topDown, s.horizon)
 
 		const tu = this.terrain.material.uniforms
 		tu.sunDir.value.copy(s.keyDir)
@@ -1786,8 +2130,21 @@ export class Engine {
 	 * its GPU time to the Shadow maps pass, going back to the pass that was running after.
 	 */
 	private timeShadowMaps() {
-		const sm = this.renderer.shadowMap
+		const renderer = this.renderer
+		const sm = renderer.shadowMap
 		const render = sm.render.bind(sm)
+		// Splits the shadow maps' draw calls by pass (#692): three switches the target to each map it
+		// redraws, so the calls between two switches are that map's.
+		const info = renderer.info.render
+		const passes = this.shadowPasses
+		const setTarget = renderer.setRenderTarget
+		// The target the shadow maps' render goes back to when done, which is none of theirs.
+		let outer: THREE.RenderTarget | null = null
+		const countingSetTarget: typeof setTarget = (target, face, level) => {
+			const env = this.env
+			passes.enter(!target || target === outer ? -1 : target === env.key.shadow.map ? 0 : target === env.far.shadow.map ? 1 : 2, info.calls)
+			setTarget.call(renderer, target, face, level)
+		}
 		sm.render = (lights, scene, camera) => {
 			// The far layers' copies (#691) have no shadows to time.
 			if (!this.meter.on || isFarLayerScene(scene)) return render(lights, scene, camera)
@@ -1795,7 +2152,14 @@ export class Engine {
 			const pass = this.gpu.pass
 			this.meter.mark(SECTION['Render (CPU)'])
 			if (timing) this.gpu.begin(0)
-			render(lights, scene, camera)
+			outer = renderer.getRenderTarget()
+			renderer.setRenderTarget = countingSetTarget
+			try {
+				render(lights, scene, camera)
+			} finally {
+				renderer.setRenderTarget = setTarget
+				passes.leave(info.calls)
+			}
 			if (timing) this.gpu.begin(pass)
 			this.meter.mark(SECTION['Shadow maps (CPU)'])
 		}
@@ -1812,6 +2176,8 @@ export class Engine {
 			...w,
 			gpu: this.gpu.take(),
 			calls,
+			callsByPass: this.shadowPasses.byPass(calls),
+			shadowRedraws: this.shadowPasses.takeRedrawn(),
 			triangles,
 			geometries: info.memory.geometries,
 			textures: info.memory.textures,
@@ -1819,8 +2185,9 @@ export class Engine {
 			instancedMeshes: meshes,
 			heapMB: heap ? heap.usedJSHeapSize / 1048576 : null,
 			models: topModels(costs, 5),
+			topCalls: topCalls(costs, 5),
 		}
-		if (this.prefs?.perfOverlay) stats.perf = r
+		if (this.prefs.perfOverlay) stats.perf = r
 		const waiters = this.perfWaiters
 		this.perfWaiters = []
 		for (const f of waiters) f(r)
@@ -1836,28 +2203,17 @@ export class Engine {
 		return this.gpu.supported
 	}
 
-	/** Lighting › Client Lighting: the client's lights of the open map, which map they are, and the light at the camera. */
-	private clientLights: ClientLights | null = null
-	private clientLightsMap = -1
-	private clientLightsLoading = false
-	private lightOut = newLightAt()
 	/** View › Far Horizon: the map's WDL around an open region. */
 	private horizon = new HorizonLayer()
 	/** The editor's own fog distances (applyViewDistance), put back each frame before client lighting. */
 	private fogNear = 0
 	private fogFar = 0
-	private fogOut = [0, 0]
-	private sunDirOut = [0, 1, 0]
-	private celestialOut = [0, 1, 0]
-	private moonOut = [0, 1, 0]
-	private clientSky: ClientSky = { colors: this.lightOut.colors, skyAt: BAND.skyTop * 3, fogAt: BAND.fog * 3, sunAt: BAND.sun * 3, warp: 0, sunDir: this.celestialOut, moonDir: this.moonOut, sunScale: 1, starAlpha: 0 }
-	/** Map.dbc IDs by folder name (lower case), read once, to find a region's map. */
-	/** The open map's area triggers (#141), drawn with View › Area triggers or while the Portals dialog edits them. */
+	/** The open map's area triggers (#141), drawn with Show › Area triggers or while the Portals dialog edits them. */
 	readonly triggerLayer = new AreaTriggerLayer()
 
 	// ---------------------------------------------------------------- flight paths (#180)
 
-	/** View › Flight paths and the Flight Paths window's editing in the viewport (TaxiEditing.ts). */
+	/** Show › Flight paths and the Flight Paths window's editing in the viewport (TaxiEditing.ts). */
 	readonly taxi: TaxiEditing
 	/** The flight stops and routes drawn over the map (the probes read it). */
 	get taxiLayer() {
@@ -1869,13 +2225,13 @@ export class Engine {
 		this.taxi.show(stops, routes, pick, hooks)
 	}
 
-	/** The Flight Paths window closed: View › Flight paths reads the map's stops again (they may have been saved). */
+	/** The Flight Paths window closed: Show › Flight paths reads the map's stops again (they may have been saved). */
 	endTaxiEdit() {
 		this.taxi.endEdit()
 	}
 
 	/** Flies the camera along a route's points (server coordinates) at a flight's speed, then puts the view back; Esc or stopTaxiFlight ends it early. */
-	flyTaxi(points: readonly Vec3[]) {
+	flyTaxi(points: readonly (Vec3 & { mapId?: number })[]) {
 		this.taxi.fly(points)
 	}
 
@@ -1884,22 +2240,83 @@ export class Engine {
 		this.taxi.stopFlight()
 	}
 
+	// ---------------------------------------------------------------- boats and zeppelins (#954)
+
+	/** Show › Transports and World › Transports' picks and preview in the viewport (TransportView.ts). */
+	readonly transports: TransportView
+	/** The transports' routes drawn over the map (the probes read it). */
+	get transportLayer() {
+		return this.transports.layer
+	}
+
+	/** Draws World › Transports' list (server coordinates), `picked` highlighted, and lets `hooks` take the viewport's clicks on them until endTransportsEdit. */
+	showTransports(list: TransportShape[], picked: number | null, hooks: TransportHooks) {
+		this.transports.show(list, picked, hooks)
+	}
+
+	/** World › Transports closed: Show › Transports reads the map's again, and a preview stops. */
+	endTransportsEdit() {
+		this.transports.endEdit()
+	}
+
+	/** Sails a transport's model along its route on the open map (World › Transports' Sail); false when the route has no stretch here. */
+	sailTransport(t: vmangos.Transport, o: SailOptions): boolean {
+		return this.transports.startSail(t, o)
+	}
+
+	/** Changes a sailing preview's playback speed. */
+	setSailRate(rate: number) {
+		this.transports.setRate(rate)
+	}
+
+	/** Ends a transport's preview. */
+	stopTransportSail() {
+		this.transports.stopSail()
+	}
+
+	// ---------------------------------------------------------------- lifts and elevators (#956)
+
+	/** World › Lifts' picked lift drawn over the map and its preview (LiftView.ts). */
+	readonly lifts: LiftView
+
+	/** Draws a lift's loop over the map (World › Lifts' pick or draft); null draws none. */
+	showLift(lift: LiftShape | null) {
+		this.lifts.show(lift)
+	}
+
+	/** Moves the shown lift's model through its loop, `rate` times its own speed; false when it has none. */
+	playLift(rate: number): boolean {
+		return this.lifts.startPlay(rate)
+	}
+
+	/** Changes a lift preview's playback speed. */
+	setLiftRate(rate: number) {
+		this.lifts.setRate(rate)
+	}
+
+	/** Ends a lift's preview. */
+	stopLiftPlay() {
+		this.lifts.stopPlay()
+	}
+
 	// ---------------------------------------------------------------- walkable ground (#175)
 
-	/** View › Walkable ground: the server's navmesh around the camera, built while the view is on. */
+	/** Show › Walkable ground: the server's navmesh around the camera, built while the view is on. */
 	readonly nav = new NavPreview()
 	private navOn = false
-	/** View › Test a Path is waiting for its clicks. */
+	/** Show › Test a Path is waiting for its clicks. */
 	private navPick = false
 	private navStatusAt = 0
 	/** The progress line last shown while building, '' when none is up. */
 	private navStatus = ''
-	/** View › Server's mmaps (#240): the open map the server's tiles are read for, reused each frame. */
+	/** Show › Server's mmaps (#240): the open map the server's tiles are read for, reused each frame. */
 	private navSource: ServerSource = { mapId: 0, tileX: 0, tileY: 0 }
+	/** What the walkable-ground view is built from, reused each frame. */
+	private navInput: NavInput | null = null
 
 	/** Builds the walkable-ground view's tiles while it is on, and frees them when it goes off. */
 	private updateNav() {
-		if (!this.prefs?.navView) {
+		if (!this.prefs.navView) {
 			if (this.navOn) {
 				this.navOn = false
 				this.navPick = false
@@ -1909,7 +2326,7 @@ export class Engine {
 			return
 		}
 		this.navOn = true
-		const now = performance.now()
+		const now = this.frameView.now
 		const id = this.openMapId()
 		this.nav.group.visible = !this.topDown
 		let source: ServerSource | null = null
@@ -1924,7 +2341,14 @@ export class Engine {
 			source.tileY = m.region ? m.region.y : (m.vmangos?.tileY ?? 0)
 		}
 		if (!this.prefs.navServer) this.updateInnerLift()
-		this.nav.update(this.terrain, this.objects, this.doc.liquids, editor.waterEnabled ? editor.waterLevel : null, this.controller.target, id === null || id <= 1, now, source)
+		const input = (this.navInput ??= { terrain: this.terrain, objects: this.objects, liquids: this.doc.liquids, sea: null, continent: false, server: null })
+		input.terrain = this.terrain
+		input.objects = this.objects
+		input.liquids = this.doc.liquids
+		input.sea = editor.waterEnabled ? editor.waterLevel : null
+		input.continent = id === null || id <= 1
+		input.server = source
+		this.nav.update(this.frameView, input)
 		if (now - this.navStatusAt < 500 || this.navPick) return
 		this.navStatusAt = now
 		const c = this.nav.counts
@@ -1976,7 +2400,7 @@ export class Engine {
 			.finally(() => (t.innerPending = false))
 	}
 
-	/** View › Test a Path: the next two clicks in the viewport are the path's start and end. */
+	/** Show › Test a Path: the next two clicks in the viewport are the path's start and end. */
 	startPathTest() {
 		this.navPick = true
 		this.navStatus = '' // no build line over the test's own
@@ -2016,7 +2440,7 @@ export class Engine {
 			const o = this.serverTiles(doc)
 			this.triggerLayer.set(r?.triggers ?? [], o.x, o.y, null)
 		},
-		failed: (err) => setStatus(`View › Area triggers: the map's area triggers could not be read: ${err instanceof Error ? err.message : err}`, 8000),
+		failed: (err) => setStatus(`Show › Area triggers: the map's area triggers could not be read: ${err instanceof Error ? err.message : err}`, 8000),
 	})
 
 	/** Draws the Portals dialog's triggers, `selected` highlighted, until endTriggerEdit. */
@@ -2026,7 +2450,37 @@ export class Engine {
 		this.triggerLayer.set(list, o.x, o.y, selected)
 	}
 
-	/** The Portals dialog closed: View › Area triggers reads the map's triggers again (they may have been saved). */
+	// ---------------------------------------------------------------- graveyards (#947)
+
+	/** World › Graveyards' graveyards, drawn while it is open. */
+	readonly graveyardLayer = new GraveyardLayer()
+	/** How World › Graveyards hears of a cross clicked in the viewport; null while it is closed. */
+	private graveyardPicked: ((id: number) => void) | null = null
+
+	/** Draws World › Graveyards' list (server coordinates), `selected` highlighted, and hands a click on a cross to `picked` until endGraveyardEdit. */
+	showGraveyards(list: readonly GraveyardShape[], selected: number | null, picked: (id: number) => void) {
+		this.graveyardPicked = picked
+		const o = this.serverTiles(this.doc)
+		this.graveyardLayer.set(list, o.x, o.y, selected)
+	}
+
+	/** World › Graveyards closed: the graveyards are no longer drawn. */
+	endGraveyardEdit() {
+		this.graveyardPicked = null
+		this.graveyardLayer.set([], 0, 0, null)
+	}
+
+	/** A left press while World › Graveyards is open: on a graveyard's cross it picks it. Returns false when the press is the tool's. */
+	private graveyardPress(): boolean {
+		if (!this.graveyardPicked || !this.graveyardLayer.group.visible) return false
+		this.raycaster.setFromCamera(this.ndc, this.camera)
+		const id = this.graveyardLayer.pick(this.raycaster)
+		if (id === null) return false
+		this.graveyardPicked(id)
+		return true
+	}
+
+	/** The Portals dialog closed: Show › Area triggers reads the map's triggers again (they may have been saved). */
 	endTriggerEdit() {
 		this.triggers.edited = false
 		this.triggers.reset()
@@ -2035,7 +2489,7 @@ export class Engine {
 
 	/** Shows the triggers while asked for, reading the open map's once per document. */
 	private updateTriggers() {
-		const on = this.triggers.edited || this.prefs?.showAreaTriggers === true
+		const on = this.triggers.edited || this.prefs.showAreaTriggers
 		this.triggerLayer.group.visible = on && !this.topDown
 		this.triggers.update(on)
 	}
@@ -2053,69 +2507,24 @@ export class Engine {
 		// A region's or a world view's (#756) map by its folder.
 		const folder = m.region?.mapName ?? d.world?.mapName
 		if (!m.vmangos && folder === undefined) return null
-		if (!m.vmangos) await this.loadMapIds()
-		const mapId = m.vmangos ? m.vmangos.mapId : this.mapIds?.get(folder!.toLowerCase())
-		if (mapId === undefined) return null
+		const mapId = await this.maps.resolve(d)
+		if (mapId === null) return null
 		const c = d.camera
 		if (!c) return null
 		const t = this.serverTiles(d)
 		return serverSpot(c.target.clone().setY(c.target.y + PLAYER_LIFT), mapId, t.x, t.y, c.yaw)
 	}
 
-	/** The open map's Light.dbc lights for the minimap's light zones (#26), read once per map ID. */
-	private zoneLights: { id: number; lights: Promise<{ x: number; z: number; inner: number; outer: number; global: boolean; id: number }[]> } | null = null
-
 	/**
-	 * The open map's lights as circles in the open block's editor coordinates (a region's lights are
-	 * in the whole map's frame, so its first tile is taken off), or none for a map without a client ID.
+	 * The open map's Light.dbc lights for the minimap's light zones (#26), as circles in the open block's
+	 * editor coordinates, or none for a map without a client ID.
 	 */
-	async lightZones(): Promise<{ id: number; x: number; z: number; inner: number; outer: number; global: boolean }[]> {
-		const m = this.doc.meta
-		if (!m.vmangos) await this.loadMapIds()
-		const id = this.openMapId()
-		if (id === null || (!m.vmangos && !m.region)) return []
-		if (this.zoneLights?.id !== id) {
-			this.zoneLights = {
-				id,
-				lights: MapLights(id)
-					.then((l) => (l?.lights ?? []).map((x) => ({ id: x.id, x: x.x, z: x.z, inner: x.inner, outer: x.outer, global: x.global })))
-					.catch((err) => {
-						console.warn('map lights not read', err)
-						return []
-					}),
-			}
-		}
-		const o = this.tileOrigin(this.doc)
-		const dx = o.x * TILE_YARDS,
-			dz = o.y * TILE_YARDS
-		return (await this.zoneLights.lights).map((l) => ({ ...l, x: l.x - dx, z: l.z - dz }))
+	async lightZones(): Promise<LightZone[]> {
+		const d = this.doc
+		const id = await this.maps.resolve(d)
+		if (id === null || (!d.meta.vmangos && !d.meta.region)) return []
+		return this.lighting.zones(id, fileFrameOffset(d.meta, { x: 0, y: 0 }))
 	}
-
-	private mapIds: Map<string, number> | null = null
-	/** The client's maps' instance types (Map.dbc: 0 a continent, 1 a dungeon, 2 a raid, 3 a battleground), by folder. */
-	private mapTypes: Map<string, number> | null = null
-	/** The client's map list being read, once asked for. */
-	private mapIdsLoading: Promise<void> | null = null
-
-	/** Reads the client's map list (folder to map ID) once. */
-	private loadMapIds(): Promise<void> {
-		if (this.mapIds) return Promise.resolve()
-		this.mapIdsLoading ??= MapEntries()
-			.then((rows) => {
-				this.mapTypes = new Map((rows ?? []).map((r) => [r.Dir.toLowerCase(), r.Type]))
-				this.mapIds = new Map((rows ?? []).map((r) => [r.Dir.toLowerCase(), r.ID]))
-			})
-			.catch((e) => {
-				// Leave the list unknown (never an empty one, which would read as map 0), and retry later.
-				console.warn('The client’s map list could not be read', e)
-				setStatus('The client’s map list could not be read, so this map’s ID is unknown.', 6000)
-				this.mapIdsFailedAt = performance.now()
-			})
-			.finally(() => void (this.mapIdsLoading = null))
-		return this.mapIdsLoading
-	}
-	/** When the last read of the map list failed, so the per-frame callers retry only every few seconds. */
-	private mapIdsFailedAt = -Infinity
 
 	/** Whether the open document's map has no sky, and the document it was worked out for (`docId` -1: not yet). */
 	private skyless = { docId: -1, value: false, asking: -1 }
@@ -2133,11 +2542,8 @@ export class Engine {
 		if (!r || d.meta.vmangos || !wow.loaded) return false
 		const k = this.skyless
 		if (k.docId === d.id) return k.value
-		if (!this.mapTypes) {
-			if (performance.now() - this.mapIdsFailedAt > 10000) void this.loadMapIds()
-			return false
-		}
-		const type = this.mapTypes.get(r.mapName.toLowerCase())
+		const type = this.maps.typeOf(r.mapName)
+		if (type === null) return false
 		if (type !== 1 && type !== 2) {
 			k.docId = d.id
 			k.value = false
@@ -2168,16 +2574,7 @@ export class Engine {
 	 * read, when it cannot be read or the folder is not in it.
 	 */
 	private openMapId(): number | null {
-		const d = this.doc
-		const m = d.meta
-		if (m.vmangos) return m.vmangos.mapId
-		const folder = m.region?.mapName ?? d.world?.mapName
-		if (folder === undefined) return 0
-		if (!this.mapIds) {
-			if (performance.now() - this.mapIdsFailedAt > 10000) void this.loadMapIds()
-			return null
-		}
-		return this.mapIds.get(folder.toLowerCase()) ?? null
+		return this.maps.idOf(this.doc)
 	}
 
 	/**
@@ -2228,108 +2625,19 @@ export class Engine {
 
 	/** The open map's Map.dbc ID for the light editor: waits for the map table when a region needs it. */
 	async lightsMapId(): Promise<number> {
-		await this.loadMapIds()
-		const id = this.openMapId()
+		const id = await this.maps.resolve(this.doc)
 		if (id === null) throw new Error('The client’s map list could not be read, so this map’s ID is unknown.')
 		return id
 	}
 
 	/** Where the camera is in the tiles' placement frame (yards), which the client's lights are placed in. */
 	cameraInFileFrame(): { x: number; y: number; z: number } {
-		const cam = this.camera.position
-		const o = this.tileOrigin(this.doc)
-		return { x: cam.x + o.x * TILE_YARDS, y: cam.y, z: cam.z + o.y * TILE_YARDS }
+		return this.lighting.cameraInFileFrame()
 	}
 
 	/** Reads the map's lights again for the preview (after the light editor saved them). */
 	reloadClientLights() {
-		this.clientLightsMap = -1
-		this.clientLights = null
-	}
-
-	/**
-	 * With Lighting › Client Lighting on, the light becomes the client's own at the camera (wow/clientLight.ts):
-	 * the map's global light with the local lights it is in blended over it gives the sun's and the sky's
-	 * light, the fog's colour and distances and the water's colours, and the client's DayNight tables
-	 * (wow/dayNight.ts) the sun's direction, which never sets. The sky dome is the client's too: its five
-	 * colour stops, warped toward the sun at dawn and dusk where the light says so. Off, or until the
-	 * lights are read, the editor's own lighting and sky stay.
-	 */
-	private applyClientLight(time: number, skyless: boolean) {
-		const tu = this.terrain.material.uniforms
-		tu.clientLit.value = 0
-		const id = this.prefs?.clientLighting && wow.loaded ? this.openMapId() : null
-		if (id === null) {
-			setLiquidLight(null)
-			this.env.setClientSky(null, time)
-			this.clouds.hide()
-			return
-		}
-		if (id !== this.clientLightsMap) {
-			this.clientLights = null
-			if (!this.clientLightsLoading) {
-				this.clientLightsLoading = true
-				const want = id
-				MapLights(want)
-					.then((l) => {
-						this.clientLights = l as ClientLights
-						this.clientLightsMap = want
-					})
-					.catch((err) => {
-						console.warn('client lights not read', err)
-						this.clientLightsMap = want
-					})
-					.finally(() => (this.clientLightsLoading = false))
-			}
-		}
-		const lights = this.clientLights
-		const cam = this.camera.position
-		// Per frame, so the origin is read without tileOrigin's object.
-		const m = this.doc.meta
-		const x = cam.x + (m.region ? m.region.x : (m.vmangos?.tileX ?? 0)) * TILE_YARDS
-		const z = cam.z + (m.region ? m.region.y : (m.vmangos?.tileY ?? 0)) * TILE_YARDS
-		const grade = WEATHER_GRADE[ui.weatherGrade]
-		if (!lights || !lightAt(lights, x, cam.y, z, this.hour, this.lightOut, stormBlend(ui.weather, grade))) {
-			setLiquidLight(null)
-			this.env.setClientSky(null, time)
-			this.clouds.hide()
-			return
-		}
-		const c = this.lightOut.colors
-		const s = this.env.state
-		const minute = this.hour * 60
-		const sun = lightingSunDir(minute, this.sunDirOut)
-		s.keyDir.set(sun[0], sun[1], sun[2])
-		const fog = this.scene.fog as THREE.Fog | null
-		if (fog) {
-			const [near, far] = sceneFog(this.lightOut, this.persp.far, this.fogOut)
-			// A light with no fog end (two of the client's) fogs everything, as the client does.
-			fog.far = Math.max(far, 0.001)
-			fog.near = Math.min(near, fog.far - 0.001)
-		}
-		const sky = this.clientSky
-		celestialSunDir(minute, this.celestialOut)
-		moonDir(minute, this.moonOut)
-		sky.warp = skyWarp(minute, this.lightOut.highlightSky)
-		sky.sunScale = sunDiscScale(minute)
-		sky.starAlpha = starAlpha(minute)
-		this.env.setClientSky(sky, time)
-		const dt = Math.min(0.1, Math.max(0, time - this.cloudsAt))
-		this.cloudsAt = time
-		this.clouds.update(dt, this.lightOut, minute, this.celestialOut, this.moonOut, this.camera.position, this.prefs?.clouds !== false && !this.topDown && !skyless, stormBlend(ui.weather, grade))
-		s.keyColor.setRGB(c[BAND.diffuse * 3], c[BAND.diffuse * 3 + 1], c[BAND.diffuse * 3 + 2], THREE.SRGBColorSpace)
-		s.skyAmbient.setRGB(c[BAND.ambient * 3], c[BAND.ambient * 3 + 1], c[BAND.ambient * 3 + 2], THREE.SRGBColorSpace)
-		s.groundAmbient.copy(s.skyAmbient).multiplyScalar(0.5)
-		s.horizon.setRGB(c[BAND.fog * 3], c[BAND.fog * 3 + 1], c[BAND.fog * 3 + 2], THREE.SRGBColorSpace)
-		this.env.hemi.color.copy(s.skyAmbient)
-		this.env.hemi.groundColor.copy(s.groundAmbient)
-		this.env.key.color.copy(s.keyColor)
-		setLiquidLight(this.lightOut)
-		// The ground takes the rows as the client stores them (gamma), lit per vertex with the sheen.
-		tu.clientLit.value = 1
-		;(tu.clientAmbient.value as THREE.Vector3).fromArray(c, BAND.ambient * 3)
-		;(tu.clientDiffuse.value as THREE.Vector3).fromArray(c, BAND.diffuse * 3)
-		;(tu.clientSpecular.value as THREE.Vector3).fromArray(c, BAND.sun * 3)
+		this.lighting.reload()
 	}
 
 	/**
@@ -2338,16 +2646,15 @@ export class Engine {
 	 * (#244): whole in a group open to the sky (0x8, 0x40 or 0x100, as Stormwind's streets), and from a
 	 * true interior only through the doorways onto one, the portal flood's sky windows (so it runs after
 	 * updateRoomGate, on this frame's windows); a room with none in view hides it. The storm light is
-	 * applyClientLight's.
+	 * ClientLighting's.
 	 */
-	private updateWeather(time: number) {
+	private updateWeather() {
 		const kind = ui.weather
 		const show = kind !== 'clear' && !this.topDown
 		const r = this.rooms.current
 		const open = !r || this.topDown || (r.nav.groups[r.group]?.flags ?? 0) & SKY_GROUP || (r.across !== null && (r.nav.groups[r.across]?.flags ?? 0) & SKY_GROUP)
 		this.weather.gate(open ? null : this.roomFlood.skyWindows)
-		const c = this.renderer.domElement
-		this.weather.update(kind, WEATHER_GRADE[ui.weatherGrade], this.camera.position, time, this.env.state.horizon, c.width, c.height, this.splashGround, show)
+		this.weather.update(this.frameView, kind, WEATHER_GRADE[ui.weatherGrade], this.env.state.horizon, this.splashGround, show)
 	}
 
 	/**
@@ -2363,12 +2670,22 @@ export class Engine {
 		const focus = this.shadowFocus
 		// A world view's ground is its streamed tiles, not the hidden stand-in terrain (#741).
 		const world = this.doc.world
-		const ahead = world ? marchGround(this.worldHeight, eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 3000, 8) : this.terrain.raycast(this.shadowRay, focus, 3000) ? focus.distanceTo(eye) : -1
-		const dist = ahead < 0 ? 300 : ahead
-		const nearExtent = THREE.MathUtils.clamp(dist, 30, 250)
-		const farExtent = THREE.MathUtils.clamp(dist * 6, 800, 2500)
+		// Ground ahead is looked for as far as the camera sees.
+		const reach = this.persp.far
+		// Off a region's block, the world streamed around it (#15).
+		const around = this.doc.surround
+		const ahead = world
+			? marchGround(this.worldHeight, eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, reach, 8)
+			: this.terrain.raycast(this.shadowRay, focus, reach)
+				? focus.distanceTo(eye)
+				: around
+					? marchGround(this.aroundHeight, eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, reach, 8)
+					: -1
+		const dist = ahead < 0 ? SHADOW_NO_GROUND : ahead
+		const nearExtent = THREE.MathUtils.clamp(dist, SHADOW_NEAR_MIN, SHADOW_NEAR_MAX)
+		const farExtent = THREE.MathUtils.clamp(dist * SHADOW_FAR_SCALE, SHADOW_FAR_MIN, SHADOW_FAR_MAX)
 		const nearCenter = this.shadowNear.copy(eye).addScaledVector(fwd, Math.min(dist, nearExtent))
-		const farCenter = this.shadowFar.copy(eye).addScaledVector(fwd, Math.min(dist, farExtent * 0.6))
+		const farCenter = this.shadowFar.copy(eye).addScaledVector(fwd, Math.min(dist, farExtent * SHADOW_FAR_AHEAD))
 		this.shadowFits |= env.updateShadow(nearCenter, nearExtent, farCenter, farExtent)
 	}
 
@@ -2397,11 +2714,15 @@ export class Engine {
 		const swapped = this.objects !== this.shadowObjects
 		const scene = this.shadowSceneChanged()
 		if (scene) this.farStale = true
+		// In a region, its own change (an edit) redraws the far map at once; only the world around's models
+		// and textures landing are held, as a world view's are.
+		if (scene & SCENE_OWN && !this.doc.world) this.farOwn = true
 		this.farAge++
-		const held = !!this.doc.world && !swapped && this.farAge < WORLD_FAR_FRAMES
+		const held = (!!this.doc.world || (!!this.doc.surround && !this.farOwn)) && !swapped && this.farAge < WORLD_FAR_FRAMES
 		if (this.prefsChanged || fits & SHADOW_FAR || (this.farStale && !held)) {
 			env.far.shadow.needsUpdate = true
 			this.farStale = false
+			this.farOwn = false
 			this.farAge = 0
 		}
 		const view = !this.viewProj.equals(this.shadowViewProj)
@@ -2414,24 +2735,32 @@ export class Engine {
 		this.prefsChanged = false
 	}
 
-	/** Whether what casts a shadow changed since the last call: the placed objects, the ground, the spawns or a model's texture. */
-	private shadowSceneChanged(): boolean {
+	/**
+	 * What of what casts a shadow changed since the last call: SCENE_OWN for the map's own (the placed
+	 * objects, the ground, the spawns), SCENE_STREAMED for a model's texture bound or the world around a
+	 * region's models (#15); 0 for nothing.
+	 */
+	private shadowSceneChanged(): number {
 		const k = this.shadowKey
 		const t = this.terrain
 		const objects = this.objects
 		const v0 = objects.version
-		const v1 = t.heightsVersion
+		const v1 = t.heightUploadVersion
 		const v2 = t.holesVersion
 		const v3 = this.doc.spawnLayer.changeStamp
 		const v4 = texturesBoundCount()
-		if (objects === this.shadowObjects && k[0] === v0 && k[1] === v1 && k[2] === v2 && k[3] === v3 && k[4] === v4) return false
+		const v5 = this.doc.surroundObjects?.version ?? -1
+		const own = objects !== this.shadowObjects || k[0] !== v0 || k[1] !== v1 || k[2] !== v2 || k[3] !== v3
+		const streamed = k[4] !== v4 || k[5] !== v5
+		if (!own && !streamed) return 0
 		this.shadowObjects = objects
 		k[0] = v0
 		k[1] = v1
 		k[2] = v2
 		k[3] = v3
 		k[4] = v4
-		return true
+		k[5] = v5
+		return (own ? SCENE_OWN : 0) | (streamed ? SCENE_STREAMED : 0)
 	}
 	/** Scratch for `cullInstances`, which keeps a shadow's lookup matrix across its frustum update. */
 	private drawnShadowMatrix = new THREE.Matrix4()
@@ -2439,13 +2768,17 @@ export class Engine {
 	private shadowRay = new THREE.Ray()
 	/** The world view's streamed ground height, NaN where no tile is loaded, for `marchGround`. */
 	private worldHeight = (x: number, z: number): number => this.doc.world?.heightAt(x, z) ?? NaN
+	/** The streamed ground around a region's block (#15), NaN on the block and where no tile is loaded. */
+	private aroundHeight = (x: number, z: number): number => this.doc.surround?.heightAt(x, z) ?? NaN
 	private shadowFocus = new THREE.Vector3()
 	private shadowNear = new THREE.Vector3()
 	private shadowFar = new THREE.Vector3()
 	private shadowObjects: ObjectLayer | null = null
-	private shadowKey = [-1, -1, -1, -1, -1]
+	private shadowKey = [-1, -1, -1, -1, -1, -1]
 	/** The far shadow map waits on a scene change (`markShadows`), and the frames since it was last redrawn. */
 	private farStale = false
+	/** The far map waits on a change of the map's own (`SCENE_OWN`), which a region with the world around it doesn't hold. */
+	private farOwn = false
 	private farAge = Infinity
 	/** The fits `fitShadows` changed since the last `markShadows` (SHADOW_NEAR, SHADOW_FAR bits). */
 	private shadowFits = 0
@@ -2494,6 +2827,14 @@ export class Engine {
 		d.water.mesh.visible = p.showWater && editor.waterEnabled
 		d.liquidRenderer.group.visible = p.showWater
 		if (d.world) d.world.water.visible = p.showWater
+		if (d.surround) {
+			d.surround.group.visible = p.showTerrain
+			d.surround.water.visible = p.showWater
+		}
+		if (d.surroundObjects) {
+			d.surroundObjects.group.visible = p.showObjects
+			d.surroundObjects.setKindsShown(p.showDoodads, p.showBuildings)
+		}
 		// The WMOs' liquids (#287) share one material.
 		wmoLiquidMaterial().visible = p.showWater
 		d.objects.group.visible = p.showObjects
@@ -2503,6 +2844,7 @@ export class Engine {
 		d.spawnLayer.setEvents(p.shownEvents)
 		this.spawnLabels.enabled = p.spawnNames
 		this.spawnLabels.setSide(p.namesSide)
+		d.spawnLayer.setColoring(p.spawnColors, p.namesSide, this.spawnLabels.factionReactions)
 		// What a layer toggle hides can't stay selected, since it can't be clicked either (#135).
 		if (!p.showObjects && editor.selectedIds.length) selectObjects(d.objects, [])
 		else if (editor.selectedIds.some((id) => d.objects.isHidden(id)))
@@ -2528,27 +2870,7 @@ export class Engine {
 	private stashActive() {
 		const d = this.doc
 		if (!d) return
-		d.meta = {
-			mapName: editor.mapName,
-			filePath: editor.filePath,
-			dirty: editor.dirty,
-			palette: [...editor.palette],
-			waterLevel: editor.waterLevel,
-			waterEnabled: editor.waterEnabled,
-			paintLayer: editor.paintLayer,
-			sculptPaintLayer: editor.sculptPaintLayer,
-			roles: { ...editor.roles },
-			textureEffects: { ...editor.textureEffects },
-			textureLooks: { ...editor.textureLooks },
-			scopedEffects: structuredClone(plainScoped(editor.scopedEffects)),
-			reference: copyReference(editor.reference),
-			paths: copyPaths(editor.paths),
-			region: d.meta.region,
-			vmangos: d.meta.vmangos,
-			bookmarks: [...editor.bookmarks],
-			flattenLock: { ...editor.flattenLock },
-			waterLock: { on: editor.water.lock, pos: { ...editor.water.lockPos } },
-		}
+		d.meta = stashMeta(editor, d.meta)
 		const c = this.controller
 		d.camera = { target: c.target.clone(), yaw: c.yaw, pitch: c.pitch, distance: c.distance }
 	}
@@ -2599,36 +2921,15 @@ export class Engine {
 		if (this.doc) this.endInteractions()
 		if (stash && this.doc && this.doc !== d) {
 			this.stashActive()
-			this.scene.remove(this.doc.terrain.group, this.doc.water.mesh, this.doc.water.floor, this.doc.objects.group, this.doc.groundEffects.group, this.doc.spawnLayer.group, this.doc.liquidRenderer.group)
-			if (this.doc.world) this.scene.remove(this.doc.world.group, this.doc.world.water)
+			this.scene.remove(...this.doc.sceneObjects())
 		}
 		this.doc = d
-		this.scene.add(d.terrain.group, d.water.mesh, d.water.floor, d.objects.group, d.groundEffects.group, d.spawnLayer.group, d.liquidRenderer.group)
-		if (d.world) this.scene.add(d.world.group, d.world.water)
+		this.scene.add(...d.sceneObjects())
 		const m = d.meta
-		editor.mapName = m.mapName
-		editor.filePath = m.filePath
-		editor.palette = [...m.palette]
-		editor.bookmarks = [...m.bookmarks]
-		editor.waterLevel = m.waterLevel
-		editor.waterEnabled = m.waterEnabled
-		editor.paintLayer = m.paintLayer
-		editor.sculptPaintLayer = m.sculptPaintLayer
-		editor.roles = { ...m.roles }
-		editor.textureEffects = { ...m.textureEffects }
-		editor.textureLooks = { ...m.textureLooks }
-		editor.scopedEffects = structuredClone(m.scopedEffects ?? noScopedEffects())
-		editor.reference = copyReference(m.reference)
-		editor.paths = copyPaths(m.paths ?? [])
-		editor.pathId = -1
-		editor.pathPoint = -1
-		// The locked points are positions on one map; another map starts unlocked (#449).
-		editor.flattenLock = { ...(m.flattenLock ?? { on: false, x: 0, y: 0, z: 0 }) }
-		editor.water.lock = m.waterLock?.on ?? true
-		editor.water.lockPos = { ...(m.waterLock?.pos ?? { x: 0, y: 0, z: 0 }) }
+		loadMeta(editor, m)
 		ui.referenceUrl = d.referenceImage?.url ?? ''
 		ui.referenceVersion++
-		this.refDrag = null
+		this.reference.cancelDrag()
 		editor.mapSize = d.terrain.size
 		editor.region = m.region ? regionLabel(m.region) : ''
 		editor.regionBlock = m.region ? { x: m.region.x, y: m.region.y, size: m.region.size } : null
@@ -2645,9 +2946,9 @@ export class Engine {
 		editor.selection = null
 		ui.pasting = false
 		this.nudgeSession = null
-		this.controller.bounds = d.world ? WORLD_SIDE : d.terrain.worldSize
+		this.applyBounds(d)
 		this.controller.maxDistance = d.world ? WORLD_MAX_DISTANCE : d.terrain.worldSize * 1.6
-		if (this.prefs) this.applyLayerVisibility(this.prefs)
+		this.applyLayerVisibility(this.prefs)
 		if (d.camera) {
 			this.controller.target.copy(d.camera.target)
 			this.controller.jump()
@@ -2661,6 +2962,7 @@ export class Engine {
 		this.applyViewDistance()
 		d.history.refresh()
 		this.refreshMaskState()
+		// Again, last: what ran since loadMeta may mark the map changed.
 		editor.dirty = m.dirty
 		this.syncTabs()
 	}
@@ -2687,24 +2989,68 @@ export class Engine {
 			d.meta.waterLevel = image.sea ? 0 : presetById('flat').waterLevel
 			d.meta.waterEnabled = image.sea
 		} else {
-			d.terrain.generate(kind, seed, shape, opts)
 			const preset = presetById(kind)
+			// The beaches (#766) follow the sea at the page's level.
+			d.terrain.generate(kind, seed, shape, opts, preset.water ? (water?.sea ?? preset.waterLevel) : preset.waterLevel)
 			d.meta.waterLevel = preset.waterLevel
 			d.meta.waterEnabled = preset.water
 		}
 		if (d.meta.waterEnabled && water?.sea !== undefined) d.meta.waterLevel = water.sea
 		let shores: Float32Array | null = null
-		if (water?.lakes) {
+		const rivers = water?.rivers?.count ?? 0
+		if (water && (water.lakes || rivers > 0)) {
 			const t = d.terrain
-			const level = findLakes(t.heights, t.verts, t.cellSize, { ...LAKE_RULES, sea: d.meta.waterEnabled ? d.meta.waterLevel : null })
-			if (fillLakes(d.liquids, t, level, water.lakes)) shores = shoreLevels(level, t.verts)
+			const sea = d.meta.waterEnabled ? d.meta.waterLevel : null
+			// The lakes get beaches as the sea does (#772), on the ground before it is planned.
+			const beach = !image && hasBeaches(kind) ? (opts?.beach ?? 0) : 0
+			if (water.lakes) shapeLakeBeaches(t.heights, t.verts, t.cellSize, sea, beach)
+			const plan = planWater(t.heights, t.verts, t.cellSize, sea, !!water.lakes, rivers)
+			if (plan.lakes && fillLakes(d.liquids, t, plan.lakes, water.lakes ?? water.rivers?.liquid ?? 1)) shores = shoreLevels(plan.lakes, t.verts, 2 + Math.ceil(beach / t.cellSize))
+			if (plan.rivers.length) shores = this.layRivers(d, plan.rivers, plan.lakes, sea, water.rivers?.liquid ?? 1, shores)
 		}
-		d.terrain.autoPaint(d.meta.waterLevel, d.meta.waterEnabled, undefined, shores)
+		d.terrain.autoPaint(d.meta.waterLevel, d.meta.waterEnabled, undefined, shores, sandBand(!image && hasBeaches(kind) ? (opts?.beach ?? 0) : 0), seed)
 		setup?.(d)
 		d.meta.roles = guessRoles(d.meta.palette)
 		this.documents.push(d)
 		this.activate(d)
 		return d
+	}
+
+	/**
+	 * Lays a new world's rivers (#763) into `d` as River paths (the Path tool's, so they stay editable),
+	 * carved and filled with `liquid`; the ground under the sea or `lakes` is never raised, so a river's
+	 * banks don't dam its mouth. Returns `shores` with the rivers' banks added, for the sand.
+	 */
+	private layRivers(d: MapDocument, rivers: River[], lakes: Float32Array | null, sea: number | null, liquid: number, shores: Float32Array | null): Float32Array {
+		const t = d.terrain
+		const V = t.verts
+		const cs = t.cellSize
+		const level = new Float32Array(V * V).fill(NaN)
+		// Dry ground may rise as far as a shallow pit on the way is deep, and the bank above it.
+		const raise = (v: number) => ((sea !== null && t.heights[v] < sea) || (lakes && !Number.isNaN(lakes[v])) ? 0 : 2 + RIVER_BANK)
+		const at = (u: number) => Math.min(V - 1, Math.max(0, Math.round(u / cs)))
+		let reach = 2
+		for (const r of rivers) {
+			const path = newPath(d.meta.paths, 'river', '')
+			path.points = riverPoints(r, V, cs)
+			path.width = riverWidth(r.area)
+			path.depth = Math.min(4, 1.5 + path.width / 5)
+			path.falloff = path.width / 2
+			path.liquid = liquid
+			d.meta.paths.push(path)
+			const targets = { terrain: t, objects: d.objects, liquids: d.liquids }
+			const { sm, record } = layRiver(targets, path, raise)
+			// The carve is the river's last apply, so Apply on it takes the carve back first (#395, #774).
+			if (record) appliesOf(t).set(path.id, { record, cmd: recordCommand(targets, record, `Apply ${path.name}`), live: true })
+			for (let i = 0; i < sm.n; i++) {
+				const v = at(sm.z[i]) * V + at(sm.x[i])
+				if (!(level[v] >= sm.y[i])) level[v] = sm.y[i]
+			}
+			reach = Math.max(reach, Math.ceil(path.width / 2 / cs) + 1)
+		}
+		const banks = shoreLevels(level, V, reach)
+		if (shores) for (let v = 0; v < banks.length; v++) if (!Number.isNaN(shores[v]) && !(banks[v] >= shores[v])) banks[v] = shores[v]
+		return banks
 	}
 
 	private uniqueName(base: string) {
@@ -2726,7 +3072,6 @@ export class Engine {
 		this.activate(this.documents[(i + dir + n) % n])
 	}
 
-	/** Switch to the tab already showing `path`, if any. */
 	/**
 	 * Open a block of the client's tiles in its own tab, or switch to it if it's open already. The
 	 * heights, palette and paint come from tileImport.ts. Each model becomes an object at its place
@@ -2824,6 +3169,78 @@ export class Engine {
 		this.worldFocus = world && Number.isNaN(world.heightAt(x, z)) ? { doc: this.doc.id, x, z, distance: c.distance } : null
 	}
 
+	/**
+	 * Where the camera's target may go: a world view's whole map, a region's block, or with the world
+	 * streamed around the block (#15) the region's whole map, in the region's frame.
+	 */
+	private applyBounds(d: MapDocument) {
+		const c = this.controller
+		const around = d.surround
+		c.bounds = d.world || around ? WORLD_SIDE : d.terrain.worldSize
+		c.boundsX0 = around ? -around.originX : 0
+		c.boundsZ0 = around ? -around.originZ : 0
+	}
+
+	/**
+	 * Keeps the active region's world around its block (View › World Around the Block, #15; the owner's
+	 * choice of 2026-10-30): the client's tiles past the block, streamed around the camera as a world
+	 * view streams them, look-only, the block's own tiles left out. Started when the region opens or the
+	 * preference goes on, started again when the block changes (grown, reverted), and let go of when the
+	 * preference goes off. A region of a single building (no tiles) has none.
+	 */
+	private updateSurround() {
+		const d = this.doc
+		const r = d.meta.region
+		const want = this.prefs.worldAround && wow.loaded && !d.world && r && !r.wmoOnly ? `${r.mapName.toLowerCase()} ${r.x} ${r.y} ${r.size}` : ''
+		if (d.surroundKey !== want) {
+			d.surroundKey = want
+			const old = d.surround
+			if (old) {
+				const layer = d.surroundObjects!
+				const types = layer.modelTypes(new Set())
+				this.scene.remove(old.group, old.water, layer.group)
+				old.dispose()
+				layer.dispose()
+				d.surroundGround?.dispose()
+				d.surround = null
+				d.surroundObjects = null
+				d.surroundGround = null
+				this.releaseModels(types)
+			}
+			if (want && r) {
+				const ground = new Terrain(WORLD_STAND_IN)
+				const layer = new ObjectLayer(ground)
+				layer.lookOnly = true
+				const s = new WorldStream(r.mapName, layer, (x, z) => ground.heightAt(x, z), d.terrain.material, r, new Set(r.uids.values()))
+				d.surround = s
+				d.surroundObjects = layer
+				d.surroundGround = ground
+				this.scene.add(s.group, s.water, layer.group)
+				this.applyLayerVisibility(this.prefs)
+			}
+			this.applyBounds(d)
+		}
+		const s = d.surround
+		if (!s) return
+		const eye = this.camera.position
+		s.update(eye.x, eye.z, streamReach(this.viewDistance))
+		// The models only the dropped tiles used go with their batches when nothing else uses them, as a world view's.
+		if (s.takeDropped()) {
+			const gone = d.surroundObjects!.dropEmptyBatches(new Set())
+			if (gone.size) this.releaseModels(gone)
+		}
+	}
+
+	/** The tiles of the map the active region's world around it streams (tileKey, the block's too), or null without one. */
+	surroundTiles(): ReadonlySet<number> | null {
+		return this.doc.surround?.tileKeys ?? null
+	}
+
+	/** The streaming of the world around the active region (`WorldStream.stats`), or null without one. */
+	surroundStats(): ReturnType<WorldStream['stats']> | null {
+		return this.doc.surround?.stats() ?? null
+	}
+
 	/** Streams the active world view's tiles around the camera, and looks at `worldFocus` once it can. */
 	private updateWorld() {
 		const world = this.doc.world
@@ -2846,21 +3263,22 @@ export class Engine {
 	/**
 	 * Gives a region's document its creatures and game objects, from the world database. The
 	 * document may no longer be the active tab by the time they arrive; the layer is kept either way.
+	 * `keepAdded` keeps the spawns placed in the editor and not saved yet (`SpawnLayer.set`).
 	 */
-	setSpawns(d: MapDocument, spawns: vmangos.WorldSpawn[]) {
+	setSpawns(d: MapDocument, spawns: vmangos.WorldSpawn[], keepAdded = false) {
 		// The tab was closed while the database was read: its layer is disposed, nothing to give it (#550).
 		if (!this.documents.includes(d)) return
 		const before = d.spawnLayer.modelTypes(new Set())
-		d.spawnLayer.set(spawns)
+		d.spawnLayer.set(spawns, keepAdded)
 		// Spawns read again: the models only the old ones used are let go of (#505).
 		if (this.documents.includes(d)) this.releaseModels(before)
 		d.spawnsError = ''
 		if (d === this.doc) {
-			editor.spawns = spawns.slice()
+			editor.spawns = d.spawnLayer.spawns.slice()
 			editor.spawnsError = ''
-			ui.spawnChanges = 0
+			ui.spawnChanges = d.spawnLayer.editCount()
 		}
-		if (this.prefs) this.applyLayerVisibility(this.prefs)
+		this.applyLayerVisibility(this.prefs)
 	}
 
 	/** Records why a region's spawns could not be read, so the UI can say so and offer a retry. */
@@ -2920,6 +3338,14 @@ export class Engine {
 			items.push({ label: 'Preview', run: () => (ui.modelPreview = { title: displayName(o.type), type: o.type, scale: o.scale }) })
 			items.push({ label: 'Duplicate', shortcut: 'Ctrl+Shift+D', run: () => this.duplicateSelected() })
 			items.push({ label: 'Place more of this', run: () => pickModel(o) })
+			// The model exported to glTF and opened in Blender, or its saved .blend (#290).
+			if (n === 1 && opensInBlender(o.type)) {
+				items.push({ label: 'Open in Blender', run: () => void openInBlender(o.type) })
+				// The model saved there written into the client and put in this one's place.
+				items.push({ label: 'Import from Blender', run: () => void importFromBlender(o.id, o.type) })
+			}
+			// A road sign's words are in its texture (#843): swap the model for another sign instead.
+			if (isSignModel(o.type)) items.push({ label: n > 1 ? 'Swap signs…' : 'Swap sign…', run: () => (ui.signSwap = true) })
 			items.push({ label: 'Unselect', run: () => this.deselect() })
 			// Copy id (#681): a model of the client's region has its unique ID there; one added here has none yet.
 			if (n === 1) {
@@ -2928,7 +3354,7 @@ export class Engine {
 				items.push({ separator: true }, ...copyItems({ ids: uid !== undefined ? [{ what: 'unique id', id: uid }] : [] }))
 				if (path !== o.type) items.push({ label: 'Copy path', run: () => void copyValue(path, 'path') })
 			}
-			items.push({ separator: true }, { label: n > 1 ? 'Delete models' : 'Delete model', shortcut: 'Del', danger: true, run: () => this.deleteSelected() })
+			items.push({ separator: true }, { label: n > 1 ? 'Delete models' : 'Delete model', shortcut: firstKeyOf('deleteSelected'), danger: true, run: () => this.deleteSelected() })
 		}
 		ui.contextMenu = { x: e.clientX, y: e.clientY, title, items }
 		if (spawn) void this.spawnActions.addTeleports(spawn, seq, title)
@@ -2945,7 +3371,7 @@ export class Engine {
 		const o = this.serverTiles(this.doc)
 		const p = editorPoint(dest, o.x, o.y)
 		// A player's eye height above the spot: where the flying camera sits, and what an orbit looks at.
-		this.controller.setView(p.x, p.y + 1.7, p.z, dest.o, 0.3, 12)
+		this.controller.setView(p.x, p.y + EYE_HEIGHT, p.z, dest.o, SPOT_PITCH, SPOT_DISTANCE)
 	}
 
 	/** The selected spawn when (clientX, clientY) is within CONTEXT_MARGIN px of it on the screen, else null. */
@@ -2960,6 +3386,14 @@ export class Engine {
 	private nearBox = new THREE.Box3()
 
 	// The spawn actions (SpawnActions.ts), under the names the components and probes call.
+	/** New guids and pool entries in a shared session's lane (#1020, `SpawnActions.setLane`); lane 0 of 1 ends it. */
+	setSpawnLane(lane: number, lanes: number, floors?: SpawnFloors) {
+		this.spawnActions.setLane(lane, lanes, floors)
+	}
+	/** The next guids and pool entry this Meld would give, which a host sends a guest that joins (#1020). */
+	spawnFloors(): Promise<SpawnFloors> {
+		return this.spawnActions.floors()
+	}
 	focusSpawn(s: vmangos.WorldSpawn) {
 		this.spawnActions.focusSpawn(s)
 	}
@@ -2996,17 +3430,17 @@ export class Engine {
 	placeObject(t: vmangos.ObjectTemplate, at: THREE.Vector3, rotY?: number) {
 		return this.spawnActions.placeObject(t, at, rotY)
 	}
-	applyCreatureTemplate(entry: number, now: Record<string, string>, was: Record<string, string>) {
-		return this.spawnActions.applyCreatureTemplate(entry, now, was)
+	applyCreatureTemplate(entry: number, now: Record<string, string>, was: Record<string, string>, skipDoc = 0) {
+		return this.spawnActions.applyCreatureTemplate(entry, now, was, skipDoc)
 	}
-	applyObjectTemplate(entry: number, now: Record<string, string>, was: Record<string, string>) {
-		return this.spawnActions.applyObjectTemplate(entry, now, was)
+	applyObjectTemplate(entry: number, now: Record<string, string>, was: Record<string, string>, skipDoc = 0) {
+		return this.spawnActions.applyObjectTemplate(entry, now, was, skipDoc)
 	}
 	spawnEdits(): vmangos.SpawnEdit[] {
 		return this.spawnActions.spawnEdits()
 	}
-	markSpawnsSaved() {
-		this.spawnActions.markSpawnsSaved()
+	markSpawnsSaved(keys?: Iterable<string>) {
+		this.spawnActions.markSpawnsSaved(keys)
 	}
 
 	/**
@@ -3054,6 +3488,7 @@ export class Engine {
 	 */
 	growWorld(square: TileSquare, tiles: string) {
 		const d = this.doc
+		if (d.shared) throw new Error(SESSION_MAP_REASON)
 		const ref = d.meta.vmangos
 		if (!ref) return
 		const n0 = d.terrain.size / TILE_CELLS
@@ -3109,8 +3544,7 @@ export class Engine {
 		const at = hit.clone()
 		const m = this.doc.meta
 		if (!m.vmangos && !m.region && !world) return { error: 'This map isn’t in the client yet, so it has no map ID: make it with File › New World… or open a part of Azeroth.' }
-		if (!m.vmangos) await this.loadMapIds()
-		const id = this.openMapId()
+		const id = await this.maps.resolve(this.doc)
 		if (id === null) return { error: 'The client’s map list could not be read, so this map’s ID is unknown.' }
 		const t = this.serverTiles(this.doc)
 		return { command: teleportCommand(at, id, t.x, t.y) }
@@ -3125,8 +3559,7 @@ export class Engine {
 		const m = this.doc.meta
 		const world = this.doc.world
 		if (!m.vmangos && !m.region && !world) return null
-		if (!m.vmangos) await this.loadMapIds()
-		const id = this.openMapId()
+		const id = await this.maps.resolve(this.doc)
 		if (id === null) return null
 		const c = this.controller
 		// From a little above an orbit target, so a floor just over the terrain is found, not a roof.
@@ -3168,9 +3601,7 @@ export class Engine {
 	 * place on the grid (#46, 0,0 for one made before), else 0,0. Whole tiles, unlike serverTiles.
 	 */
 	tileOrigin(d: MapDocument = this.doc): { x: number; y: number } {
-		const m = d.meta
-		if (m.region) return { x: m.region.x, y: m.region.y }
-		return { x: m.vmangos?.tileX ?? 0, y: m.vmangos?.tileY ?? 0 }
+		return tileOrigin(d.meta, { x: 0, y: 0 })
 	}
 
 	/** A WMO-only map's building, as Publish picks it: the first WMO, at its editor position. */
@@ -3212,6 +3643,7 @@ export class Engine {
 			effects: editor.palette.map((p) => effectFor(p, editor.textureEffects, groundEffectTables())),
 			looks: looksByIndex(editor.palette, editor.textureLooks),
 			effectAt: hasScopedEffects(editor.scopedEffects) ? this.exportEffectAt() : undefined,
+			ownEffect: this.exportOwnEffect(),
 			noEffect: blockedCells(t, this.objects, new Uint8Array(t.size * t.size)),
 			// A map saved before the file kept chunk data has none of its own, so the client's zones,
 			// impassable flags and no-tuft cells stay; its holes and baked shadows are still sent (#644).
@@ -3250,7 +3682,7 @@ export class Engine {
 		const shape = areaShape(t, t.size)
 		if (!shape) return undefined
 		const side = t.paintChunksPerSide
-		return (c) => chunkInShape(shape, t.size, c % side, Math.floor(c / side))
+		return (c) => ops.chunkInShape(shape, t.size, c % side, Math.floor(c / side))
 	}
 
 	/** The selected area's cells, or undefined for the whole map. */
@@ -3385,18 +3817,7 @@ export class Engine {
 	 * step. Objects on the ground are re-snapped, as they are after sculpting.
 	 */
 	setHeights(next: Float32Array, label: string) {
-		const t = this.terrain
-		const cs = t.cellSize
-		const resnap = (r: Rect) => this.objects.markRegionDirty(r.x0 * cs, r.z0 * cs, r.x1 * cs, r.z1 * cs)
-		const stroke = new TerrainStroke(t, label, { heights: true }, resnap)
-		const whole = { x0: 0, z0: 0, x1: t.size, z1: t.size }
-		stroke.reserveHeights(whole)
-		t.heights.set(next)
-		t.markAllDirty()
-		stroke.touchHeights(whole)
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
-		resnap(whole)
+		ops.setHeights(this.terrain, this.history, this.objects, next, label)
 	}
 
 	/** Saves the camera's view of the open map as a bookmark. */
@@ -3455,6 +3876,7 @@ export class Engine {
 		this.controller.yaw += Math.PI
 	}
 
+	/** Switch to the tab already showing `path`, if any. */
 	focusPath(path: string): boolean {
 		const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
 		const d = this.documents.find((x) => norm(x === this.doc ? editor.filePath : x.meta.filePath) === norm(path))
@@ -3483,8 +3905,7 @@ export class Engine {
 		const d = this.documents[i]
 		this.documents.splice(i, 1)
 		if (d === this.doc) {
-			this.scene.remove(d.terrain.group, d.water.mesh, d.water.floor, d.objects.group, d.groundEffects.group, d.spawnLayer.group, d.liquidRenderer.group)
-			if (d.world) this.scene.remove(d.world.group, d.world.water)
+			this.scene.remove(...d.sceneObjects())
 			const next = this.documents[Math.min(i, this.documents.length - 1)]
 			// Keep at least one map open. The closed doc isn't stashed.
 			if (next) {
@@ -3525,6 +3946,14 @@ export class Engine {
 		for (const t of keep) placed.add(wmo(t))
 		const paths = new Set<string>()
 		for (const t of drop) if (wmo(t) && !placed.has(wmo(t))) paths.add(wmo(t))
+		this.rooms.forget(paths)
+	}
+
+	/**
+	 * Forgets the room data of the WMOs at `paths` (lower-case, backslashes) whose files an import
+	 * wrote over (#928): a building still placed reads its new walls and floors on the next frames.
+	 */
+	forgetRooms(paths: Iterable<string>) {
 		this.rooms.forget(paths)
 	}
 
@@ -3572,6 +4001,7 @@ export class Engine {
 			scopedEffects: structuredClone(plainScoped(m.scopedEffects ?? noScopedEffects())),
 			reference: copyReference(m.reference),
 			paths: copyPaths(m.paths ?? []),
+			pathApplies: savedApplies(t, m.paths ?? []),
 			heights: new Uint8Array(t.heights.buffer, t.heights.byteOffset, t.heights.byteLength),
 			weights: t.weights,
 			chunkSlots: t.chunkSlots,
@@ -3583,16 +4013,20 @@ export class Engine {
 			chunkData: { areaIds: t.areaIds, chunkFlags: t.chunkFlags, noEffect: t.noEffect },
 			chunkDataKnown: d.chunkDataKnown,
 			shadows: t.shadow ? packShadowBits(t.shadow) : null,
+			biomes: (d === this.doc ? editor.mapBiomes : d.meta.biomes).map(copyBiome),
+			biomeMap: t.biomeMap.some((v) => v !== NO_BIOME) ? t.biomeMap : null,
 		}
 	}
 
 	/**
 	 * Open a loaded map in a new tab (replacing an untouched empty tab). With `replaceId`, the map takes
 	 * that tab's place instead and keeps its camera and bookmarks, which is how Revert drops a map's
-	 * unsaved changes and undo history.
+	 * unsaved changes and undo history. A shared session's map is never replaced (#1007): its sync is
+	 * bound to that document, so the others would keep editing a map this Meld no longer has.
 	 */
 	openDocument(m: MapSnapshot, filePath: string, replaceId?: number) {
 		const replace = replaceId === undefined ? undefined : this.documents.find((x) => x.id === replaceId)
+		if (replace?.shared) throw new Error(SESSION_MAP_REASON)
 		if (replace === this.doc) this.stashActive()
 		const verts = (m.size + 1) * (m.size + 1)
 		if (m.heights.byteLength !== verts * 4) throw new Error('height data size mismatch')
@@ -3605,6 +4039,8 @@ export class Engine {
 			throw e
 		}
 		this.addDocument(d, replace)
+		// A region's file holds no client chunk effects: its tufts read them from the client, as its compile keeps them (#1056).
+		if (d.meta.region) void loadClientEffects(this, d)
 	}
 
 	/** The part of openDocument that can throw: fills the new document `d` from the snapshot. */
@@ -3644,6 +4080,11 @@ export class Engine {
 			t.noEffect.set(c.noEffect)
 		}
 		d.chunkDataKnown = m.chunkDataKnown
+		const biomes = (m.biomes ?? []).map(copyBiome)
+		if (m.biomeMap) {
+			if (m.biomeMap.length !== t.biomeMap.length) throw new Error('biome map size mismatch')
+			t.biomeMap.set(checkBiomeMap(m.biomeMap.slice(), biomes.length))
+		}
 		if (m.shadows) {
 			if (m.shadows.length !== (t.shadowSide * t.shadowSide) / 8) {
 				throw new Error('shadow data size mismatch')
@@ -3679,6 +4120,13 @@ export class Engine {
 			scopedEffects: structuredClone(m.scopedEffects ?? noScopedEffects()),
 			reference: copyReference(m.reference),
 			paths: copyPaths(m.paths ?? []),
+			biomes,
+		}
+		// The paths' last applies, live: a reopened map has no history to have undone them (#395).
+		const applies = appliesOf(t)
+		for (const { pathId, record } of m.pathApplies ?? []) {
+			const path = m.paths.find((p) => p.id === pathId)
+			if (path) applies.set(pathId, { record, cmd: recordCommand({ terrain: t, objects: d.objects, liquids: d.liquids }, record, `Apply ${path.name}`), live: true })
 		}
 		// A map made for the client may leave tiles of its square out (#46).
 		if (m.vmangos?.tiles) t.setTileMask(maskBytes(m.vmangos.tiles, m.size / TILE_CELLS))
@@ -3692,238 +4140,57 @@ export class Engine {
 
 	// ---------------------------------------------------------------- reference image (#184)
 
-	/** The reference image's drag in the top-down view: what it holds, where it started and the record before. */
-	private refDrag: { kind: number | 'move' | 'turn'; x0: number; z0: number; before: ReferenceImage } | null = null
-	private refCursor = ''
-	private refV = new THREE.Vector3()
+	/** The map's reference image: its read, placing and conversions (engine/ReferencePlacement.ts, #558). */
+	private reference: ReferencePlacement
 
 	/** The active map's reference image as read (pixels and texture), or null. */
 	get referenceImage(): LoadedReference | null {
 		return this.doc.referenceImage
 	}
 
-	/**
-	 * Reads the image at `path` for document `d` (the active one by default), unless it holds it
-	 * already. A failed read leaves the map's record as it is and says so. Returns whether it is there.
-	 */
-	async loadReferenceImage(path: string, d: MapDocument = this.doc): Promise<boolean> {
-		if (d.referenceImage?.path === path) return true
-		try {
-			const img = await readReferenceFile(path)
-			if (!this.documents.includes(d)) {
-				img.dispose()
-				return false
-			}
-			this.useReferenceImage(img, d)
-			return true
-		} catch (err) {
-			setStatus(`Reference image ${path} not read: ${err}`, 8000)
-			return false
-		}
+	/** Reads the image at `path` for document `d` (the active one by default); see ReferencePlacement.load. */
+	loadReferenceImage(path: string, d: MapDocument = this.doc): Promise<boolean> {
+		return this.reference.load(path, d)
 	}
 
 	/** Makes `img` document `d`'s reference pixels, freeing the ones it had. */
 	useReferenceImage(img: LoadedReference, d: MapDocument = this.doc) {
-		if (d.referenceImage && d.referenceImage !== img) d.referenceImage.dispose()
-		d.referenceImage = img
-		if (d !== this.doc) return
-		ui.referenceUrl = img.url
-		ui.referenceVersion++
+		this.reference.use(img, d)
 	}
 
-	/**
-	 * Sets the active map's reference record (null removes it) as one undo step named `label`, from
-	 * `before` (the record now, unless an interaction already changed it live). Nothing is recorded
-	 * when it ends as it began.
-	 */
+	/** Sets the active map's reference record (null removes it) as one undo step named `label`, from `before`. */
 	setReference(next: ReferenceImage | null, label: string, before: ReferenceImage | null = copyReference(editor.reference)) {
-		const after = copyReference(next)
-		this.applyReference(after)
-		if (sameReference(before, after)) return
-		this.history.push({ label, undo: () => this.applyReference(before), redo: () => this.applyReference(after) })
-	}
-
-	/** Puts a record into `editor`, reading its image when the map doesn't hold that one. */
-	private applyReference(r: ReferenceImage | null) {
-		editor.reference = copyReference(r)
-		if (r && this.doc.referenceImage?.path !== r.path) void this.loadReferenceImage(r.path)
+		this.reference.set(next, label, before)
 	}
 
 	/** The record that lays `img` over the whole map, more than half seen. */
 	referenceFor(img: LoadedReference): ReferenceImage {
-		const place = fitPlace(img.pixels.w, img.pixels.h, this.terrain.worldSize)
-		return { path: img.path, mode: 'ground', opacity: 0.6, shown: true, ...place }
+		return this.reference.recordFor(img)
 	}
 
-	/**
-	 * Where the screen overlay lies on the ground in the top-down view: the image fitted inside the
-	 * viewport (as the overlay's object-fit: contain draws it), its centre and edges unprojected through
-	 * the top-down camera. Null outside the top-down view.
-	 */
+	/** Where the screen overlay lies on the ground in the top-down view; null outside it. */
 	referenceFromScreen(): ReferencePlace | null {
-		const img = this.doc.referenceImage
-		if (!img || !this.topDown) return null
-		const cw = Math.max(1, this.container.clientWidth)
-		const ch = Math.max(1, this.container.clientHeight)
-		const s = Math.min(cw / img.pixels.w, ch / img.pixels.h)
-		// The drawn image's half size as shares of the viewport's half size (NDC).
-		const hx = (img.pixels.w * s) / cw
-		const hy = (img.pixels.h * s) / ch
-		const at = (x: number, y: number): [number, number] => {
-			this.refV.set(x, y, 0).unproject(this.ortho)
-			return [this.refV.x, this.refV.z]
-		}
-		const [cx, cz] = at(0, 0)
-		const [rx, rz] = at(hx, 0)
-		// NDC's y runs up the screen, the image's rows down it.
-		const [bx, bz] = at(0, -hy)
-		return { x: cx, z: cz, w: 2 * Math.hypot(rx - cx, rz - cz), h: 2 * Math.hypot(bx - cx, bz - cz), turn: Math.atan2(rz - cz, rx - cx) }
+		return this.reference.fromScreen()
 	}
 
-	/** The corner handles' half size while placing, in world units: about 7 pixels of the top-down view. */
-	private refHandle(): number {
-		return (7 * 2 * this.ortho.top) / Math.max(1, this.container.clientHeight)
-	}
-
-	/** Whether the reference image is being placed in the view now. */
-	private referencePlacing(): boolean {
-		const r = editor.reference
-		return ui.referenceAdjust && this.topDown && !this.minimapShot && !!r && r.mode === 'ground'
-	}
-
-	/** Drapes the active map's reference image, or not, each frame. */
-	private updateReference() {
-		const r = editor.reference
-		const img = this.doc.referenceImage
-		const show = !!r && r.mode === 'ground' && !this.minimapShot && r.shown && !!img && img.path === r.path
-		const placing = this.referencePlacing()
-		this.terrain.setReference(show ? img!.texture : null, show ? r!.opacity : 0, show || placing ? r : null, placing ? this.refHandle() : 0)
-	}
-
-	/** The ground point under the pointer in the top-down view (straight down, so any height will do). */
-	private topDownPoint(): [number, number] {
-		this.refV.set(this.ndc.x, this.ndc.y, 0).unproject(this.ortho)
-		return [this.refV.x, this.refV.z]
-	}
-
-	/**
-	 * A left press while the reference image is being placed: a corner scales it (Shift frees its
-	 * shape), the image moves, Ctrl+drag turns it. Every press is taken, so no tool acts meanwhile.
-	 */
-	private referencePress(e: PointerEvent): boolean {
-		if (!this.referencePlacing()) return false
-		const r = editor.reference!
-		const [x, z] = this.topDownPoint()
-		const hit = refHit(r, x, z, this.refHandle() * 1.5)
-		if (hit === null) return true
-		this.refDrag = { kind: e.ctrlKey ? 'turn' : hit === 'inside' ? 'move' : hit, x0: x, z0: z, before: { ...r } }
-		return true
-	}
-
-	private moveReferenceDrag(e: PointerEvent) {
-		const d = this.refDrag!
-		const r = editor.reference
-		if (!r || !this.topDown) {
-			this.refDrag = null
-			return
-		}
-		const [x, z] = this.topDownPoint()
-		const b = d.before
-		const p: ReferencePlace = d.kind === 'move' ? { x: b.x + x - d.x0, z: b.z + z - d.z0, w: b.w, h: b.h, turn: b.turn } : d.kind === 'turn' ? dragTurn(b, d.x0, d.z0, x, z) : dragCorner(b, d.kind, x, z, !e.shiftKey)
-		r.x = p.x
-		r.z = p.z
-		r.w = p.w
-		r.h = p.h
-		r.turn = p.turn
-	}
-
-	private endReferenceDrag() {
-		const d = this.refDrag
-		this.refDrag = null
-		if (d) this.setReference(editor.reference, d.kind === 'move' ? 'Move reference image' : d.kind === 'turn' ? 'Turn reference image' : 'Scale reference image', d.before)
-	}
-
-	/** The cursor over the image while placing it: a corner, the image, or the default. */
-	private referenceHover() {
-		let cursor = ''
-		if (this.referencePlacing()) {
-			const [x, z] = this.topDownPoint()
-			const hit = refHit(editor.reference!, x, z, this.refHandle() * 1.5)
-			cursor = hit === null ? '' : hit === 'inside' ? 'move' : 'nwse-resize'
-		}
-		if (cursor === this.refCursor) return
-		this.refCursor = cursor
-		this.canvas.style.cursor = cursor
-	}
-
-	/** The image and its record when both are there for a conversion, or null after saying why. */
-	private referenceSource(): { img: LoadedReference; place: ReferenceImage } | null {
-		const r = editor.reference
-		const img = this.doc.referenceImage
-		if (!r || !img || img.path !== r.path) {
-			setStatus('Choose a reference image first (View › Reference Image).', 4000)
-			return null
-		}
-		return { img, place: r }
-	}
-
-	/** Reference image › Heights: its brightness from `min` (black) to `max` (white), set on the ground under it or added to it, one undo step. */
+	/** Reference image › Heights, one undo step. */
 	referenceToHeights(min: number, max: number, mode: RefHeightMode) {
-		const src = this.referenceSource()
-		if (!src) return
-		const t = this.terrain
-		const { next, count } = heightsFromImage(t.heights, t.verts, t.cellSize, src.img.pixels, src.place, min, max, mode)
-		if (!count) {
-			setStatus('The reference image lies off the map, so no height changed.', 4000)
-			return
-		}
-		this.setHeights(next, 'Reference image to heights')
-		setStatus(`Set ${count} vertices from the reference image's brightness. Undo reverts it.`, 5000)
+		this.reference.toHeights(min, max, mode)
 	}
 
-	/** Reference image › Zones: each chunk under a colour with a zone takes that zone (most of it wins), one undo step. */
+	/** Reference image › Zones, one undo step. */
 	referenceToZones(colours: RefColour[], areaOf: number[], tolerance: number) {
-		const src = this.referenceSource()
-		if (!src) return
-		const t = this.terrain
-		const stroke = new ChunkDataStroke(t, 'Reference image to zones')
-		const n = areasFromImage(t.areaIds, t.paintChunksPerSide, CHUNK_CELLS * t.cellSize, colourIndices(src.img.pixels, colours, tolerance), src.img.pixels, src.place, areaOf)
-		t.touchChunkData()
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
-		setStatus(n ? `Set the zone of ${n} chunks from the reference image. Undo reverts it.` : 'No chunk changed: give a colour a zone, or move the image over the map.', 5000)
+		this.reference.toZones(colours, areaOf, tolerance)
 	}
 
-	/** Reference image › Textures: the texels under a colour with a texture are painted with it alone, one undo step. */
+	/** Reference image › Textures, one undo step. */
 	referenceToTextures(colours: RefColour[], layerOf: number[], tolerance: number) {
-		const src = this.referenceSource()
-		if (!src) return
-		const t = this.terrain
-		const R = t.splatRes
-		const stroke = new TerrainStroke(t, 'Reference image to textures', { splat: true })
-		stroke.reserveSplat({ x0: 0, z0: 0, x1: R - 1, z1: R - 1 })
-		const r = texturesFromImage(t.weights, t.chunkSlots, R, t.paintChunksPerSide, t.worldSize / R, colourIndices(src.img.pixels, colours, tolerance), src.img.pixels, src.place, layerOf)
-		if (r.rect) {
-			stroke.touchSplat(r.rect)
-			t.markSplatDirty(r.rect)
-		}
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
-		const refused = r.refused ? `; ${r.refused} texels kept theirs, where a chunk had no slot left for another texture` : ''
-		setStatus(r.painted ? `Painted ${r.painted} texels from the reference image${refused}. Undo reverts it.` : 'Nothing painted: give a colour a texture, or move the image over the map.', 6000)
+		this.reference.toTextures(colours, layerOf, tolerance)
 	}
 
-	/** Reference image › Mask: the texels under the chosen colours are added to the paint mask, one undo step. */
+	/** Reference image › Mask, one undo step. */
 	referenceToMask(colours: RefColour[], chosen: boolean[], tolerance: number) {
-		const src = this.referenceSource()
-		if (!src) return
-		const t = this.terrain
-		const idx = colourIndices(src.img.pixels, colours, tolerance)
-		let count = 0
-		this.editMask('Reference image to mask', (m) => {
-			count = maskFromImage(m, t.splatRes, t.worldSize / t.splatRes, idx, src.img.pixels, src.place, chosen).count
-		})
-		setStatus(count ? `Added ${count} texels to the mask from the reference image.` : 'Nothing masked: tick a colour, or move the image over the map.', 5000)
+		this.reference.toMask(colours, chosen, tolerance)
 	}
 
 	// ---------------------------------------------------------------- surfaces
@@ -4013,8 +4280,8 @@ export class Engine {
 		this.refreshMaskState()
 	}
 
-	/** Mask › Grow, Shrink or Feather Mask by the options bar's step (#183). */
-	modifyMask(how: 'grow' | 'shrink' | 'feather') {
+	/** Mask › Grow, Shrink, Feather, Border or Smooth Mask by the options bar's step (#183, #769). */
+	modifyMask(how: MaskHow) {
 		if (!ui.maskActive) {
 			setStatus('The mask is empty. Paint a mask first (Paint tool › Mask).')
 			return
@@ -4038,60 +4305,26 @@ export class Engine {
 	maskFromSelection() {
 		const s = editor.selection
 		if (!s) return
-		const R = this.terrain.splatRes
-		const size = this.terrain.size
-		const tpc = R / size
-		const shape = areaShape(this.terrain, size)
-		this.editMask('Mask selection', (m) => {
-			for (let z = s.z0 * tpc; z < s.z1 * tpc; z++) {
-				for (let x = s.x0 * tpc; x < s.x1 * tpc; x++) if (!shape || shape[Math.floor(z / tpc) * size + Math.floor(x / tpc)]) m[z * R + x] = 255
-			}
-		})
+		const t = this.terrain
+		const shape = areaShape(t, t.size)
+		this.editMask('Mask selection', (m) => ops.markAreaTexels(t, s, shape, m))
 	}
 
 	/** Paint texture slot `layer` over the whole mask (soft mask edges blend). */
 	fillMask(layer: number) {
 		if (this.refuseInWorld()) return
-		const t = this.terrain
-		const R = t.splatRes
-		const m = t.mask
-		let x0 = R,
-			z0 = R,
-			x1 = -1,
-			z1 = -1
-		for (let z = 0; z < R; z++) {
-			for (let x = 0; x < R; x++) {
-				if (!m[z * R + x]) continue
-				if (x < x0) x0 = x
-				if (x > x1) x1 = x
-				if (z < z0) z0 = z
-				if (z > z1) z1 = z
-			}
-		}
-		if (x1 < 0) {
+		const refused = ops.fillMask(this.terrain, this.history, layer)
+		if (refused === null) {
 			setStatus('The mask is empty. Paint a mask first (Paint tool › Mask).')
 			return
 		}
-		const stroke = new TerrainStroke(t, 'Fill mask', { splat: true })
-		stroke.reserveSplat({ x0, z0, x1, z1 })
-		let refused = 0
-		for (let z = z0; z <= z1; z++) {
-			for (let x = x0; x <= x1; x++) {
-				const p = z * R + x
-				if (m[p] && !paintPixel(t, p, layer, m[p] / 255)) refused++
-			}
-		}
-		stroke.touchSplat({ x0, z0, x1, z1 })
-		t.markSplatDirty({ x0, z0, x1, z1 })
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
 		const tex = editor.palette[layer] ?? ''
-		const name = isColor(tex) ? tex : tex.slice(tex.lastIndexOf('\\') + 1).replace(/\.blp$/i, '')
+		const name = texName(tex)
 		setStatus(refused ? `Filled the mask with ${name}, except where a chunk already has four textures.` : `Filled the mask with ${name}.`)
 	}
 
 	/**
-	 * Terrain › Fill Selection / Fill Mask with Doodad Brush (#169): scatters the active doodad brush over
+	 * Paint › Fill Selection / Fill Mask with Doodad Brush (#169): scatters the active doodad brush over
 	 * the selected area, or over the paint mask (thinned by its value), as one undo step.
 	 */
 	fillWithDoodadBrush(useMask: boolean) {
@@ -4105,28 +4338,12 @@ export class Engine {
 		let area = editor.selection
 		let mask: Uint8Array | null = null
 		if (useMask) {
-			const R = t.splatRes
-			const m = t.mask
-			let x0 = R,
-				z0 = R,
-				x1 = -1,
-				z1 = -1
-			for (let z = 0; z < R; z++) {
-				for (let x = 0; x < R; x++) {
-					if (!m[z * R + x]) continue
-					if (x < x0) x0 = x
-					if (x > x1) x1 = x
-					if (z < z0) z0 = z
-					if (z > z1) z1 = z
-				}
-			}
-			if (x1 < 0) {
+			area = ops.maskCells(t)
+			if (!area) {
 				setStatus('The mask is empty. Paint a mask first (Paint tool › Mask).')
 				return
 			}
-			const tpc = R / t.size
-			area = { x0: Math.floor(x0 / tpc), z0: Math.floor(z0 / tpc), x1: Math.ceil((x1 + 1) / tpc), z1: Math.ceil((z1 + 1) / tpc) }
-			mask = m
+			mask = t.mask
 		}
 		if (!area) {
 			setStatus('Select an area first (Select tool, drag on the ground).')
@@ -4135,15 +4352,125 @@ export class Engine {
 		const shape = useMask ? null : areaShape(t, t.size)
 		if (shape) {
 			// A free-form area fills its own cells: a mask of them, full inside.
-			const R = t.splatRes
-			const tpc = R / t.size
-			mask = new Uint8Array(R * R)
-			for (let z = area.z0 * tpc; z < area.z1 * tpc; z++) {
-				for (let x = area.x0 * tpc; x < area.x1 * tpc; x++) if (shape[Math.floor(z / tpc) * t.size + Math.floor(x / tpc)]) mask[z * R + x] = 255
-			}
+			mask = new Uint8Array(t.splatRes * t.splatRes)
+			ops.markAreaTexels(t, area, shape, mask)
 		}
 		const n = this.doodadTool.fill(this.ctx, brush, area, mask)
 		setStatus(n ? `Placed ${n} models of "${brush.name}".` : `"${brush.name}" found no room there: its rules or spacing ruled out every spot.`, 6000)
+	}
+
+	/**
+	 * Paint › Repaint Biomes (#958): repaints the ground every biome the Biome Brush painted reaches, from
+	 * the biome map with the map's own biomes, over a border `border` yards wide (the brush's), as one undo
+	 * step. With `mine` (the preferences' biomes, as Paint › Biomes… now has them), each of the map's
+	 * biomes first takes its namesake's settings from them. Returns the status it set.
+	 */
+	repaintBiomes(border: number, mine: readonly Biome[] | null): string {
+		const update = !!mine
+		const say = (s: string) => (setStatus(s, 6000), s)
+		if (this.refuseInWorld()) return ''
+		const t = this.terrain
+		if (!t.biomeMap.some((v) => v !== NO_BIOME)) return say('No biome is painted on this map yet: paint one with the Biome Brush.')
+		const before = editor.mapBiomes
+		let updated = 0
+		const biomes = mine
+			? before.map((b) => {
+					const p = mine.find((x) => x.name === b.name)
+					if (!p || JSON.stringify(p) === JSON.stringify(b)) return b
+					updated++
+					return copyBiome(p)
+				})
+			: before
+		let result = { chunks: 0, replaced: [] as number[] }
+		let roomless = false
+		const cmd = History.batch(update ? 'Update and repaint biomes' : 'Repaint biomes', (h) => {
+			if (updated) {
+				editor.mapBiomes = biomes
+				h.push({ label: 'Update biomes', undo: () => (editor.mapBiomes = [...before]), redo: () => (editor.mapBiomes = [...biomes]) })
+			}
+			if (!addBiomeTextures(biomes, h)) {
+				roomless = true
+				return
+			}
+			result = repaintBiomeMap(t, h, biomes, Math.max(0, border))
+		})
+		if (roomless) {
+			cmd?.undo()
+			return say(`This map's texture palette has no room for the biomes' textures (${MAX_PALETTE} at most).`)
+		}
+		if (cmd) this.history.push(cmd)
+		let msg = `Repainted ${result.chunks} chunks from the biome map${update ? `, ${updated} of its ${before.length} biomes updated from yours` : ''}.`
+		if (result.replaced.length) msg += ` In ${result.replaced.length} chunks a texture had to go (four a chunk at most).`
+		return say(msg)
+	}
+
+	/**
+	 * Paint › Apply Biome (#957): lays biome `b` over the selected area (fading out inside its edge over
+	 * the mask step, `editor.maskSelect.step`) or the paint mask (by its value): its textures by its
+	 * rules, its ground effects as the map's own, and its doodad brushes' scatter, as one undo step.
+	 * The brushes' models load first, since the spacing reads their size. Returns the status it set.
+	 */
+	async applyBiome(b: Biome, useMask: boolean): Promise<string> {
+		const say = (s: string) => (setStatus(s, 6000), s)
+		if (this.refuseInWorld()) return ''
+		const textures = roleTextures(b)
+		if (!textures[0]) return say(`The biome "${b.name}" has no base texture. Give it one in Paint › Biomes….`)
+		const t = this.terrain
+		const R = t.splatRes
+		let area = editor.selection
+		const mask = new Uint8Array(R * R)
+		if (useMask) {
+			area = ops.maskCells(t)
+			if (!area) return say('The mask is empty. Paint a mask first (Paint tool › Mask).')
+			mask.set(t.mask)
+		} else {
+			if (!area) return say('Select an area first (Select tool, drag on the ground).')
+			const inside = new Uint8Array(R * R)
+			ops.markAreaTexels(t, area, areaShape(t, t.size), inside)
+			const tpc = R / t.size
+			const feather = editor.maskSelect.step / (t.cellSize / tpc)
+			featherInside(inside, R, { x0: area.x0 * tpc, z0: area.z0 * tpc, x1: area.x1 * tpc - 1, z1: area.z1 * tpc - 1 }, feather, mask)
+		}
+		const newTextures = [...new Set(textures.filter((p) => p && paletteIndex(editor.palette, p) < 0))]
+		if (editor.palette.length + newTextures.length > MAX_PALETTE) return say(`This map's texture palette has no room for the biome's ${newTextures.length} new textures (${MAX_PALETTE} at most).`)
+		const doc = this.doc
+		const types = [...new Set(b.scatter.flatMap((s) => s.brush.entries.map((e) => e.type)))]
+		if (types.length) {
+			setStatus(`Loading the models of "${b.name}"…`, 0)
+			await Promise.all(types.map((type) => loadAsset(type).catch(() => null)))
+			if (this.doc !== doc) return say('The map changed while the biome loaded its models; apply it again.')
+		}
+		let painted: BiomePaintResult | null = null
+		let placed = 0
+		const area0 = area
+		const cmd = History.batch(`Apply biome "${b.name}"`, (h) => {
+			if (newTextures.length) {
+				const before = [...editor.palette]
+				editor.palette = [...before, ...newTextures]
+				const after = [...editor.palette]
+				h.push({ label: 'Add textures', undo: () => (editor.palette = [...before]), redo: () => (editor.palette = [...after]) })
+			}
+			const roleTex = textures.map((p) => paletteIndex(editor.palette, p))
+			const seed = biomeSeed(b.name)
+			painted = ops.paintBiomeOver(t, h, mask, { roleTex, rules: b.rules, waterLevel: editor.waterLevel, waterEnabled: editor.waterEnabled, seed })
+			setBiomeEffects(b, area0, h)
+			const ctx: ToolContext = Object.create(this.ctx, { history: { value: h } })
+			const cs = t.cellSize
+			const yd2 = (area0.x1 - area0.x0) * (area0.z1 - area0.z0) * cs * cs
+			const open = (x: number, z: number) => (t.isOff(x, z) ? 0 : 1)
+			for (const [i, s] of b.scatter.entries()) {
+				if (!s.brush.entries.length || s.density <= 0) continue
+				const clumps = (x: number, z: number) => (t.isOff(x, z) ? 0 : THREE.MathUtils.smoothstep(fbm(x * 0.006, z * 0.006, 3, seed + 7 + i), 0.38, 0.62))
+				const attempts = Math.round(((s.density * yd2) / 1e4) * (s.clumps ? 2 : 1))
+				placed += this.doodadTool.fill(ctx, s.brush, area0, mask, { attempts, keep: s.clumps ? clumps : open, own: true, label: `Scatter ${s.brush.name}` })
+			}
+		})
+		if (cmd) this.history.push(cmd)
+		const p = painted as BiomePaintResult | null
+		if (!p?.chunks && !placed) return say(`"${b.name}" changed nothing there.`)
+		let msg = `Applied "${b.name}": ${p?.chunks ?? 0} chunks painted, ${placed} models placed.`
+		if (p?.replaced) msg += ` In ${p.replaced} chunks a texture of the old paint gave way (four textures a chunk at most).`
+		return say(msg)
 	}
 
 	/**
@@ -4264,20 +4591,11 @@ export class Engine {
 			return
 		}
 		const t = this.terrain
-		const stroke = new TerrainStroke(t, hole ? 'Cut hole' : 'Fill hole', { holes: true })
-		// Whole 2x2-cell blocks, as the client keeps holes: the area grows out to the blocks it touches.
-		const r = snapToBlocks({ x0: s.x0, z0: s.z0, x1: s.x1 - 1, z1: s.z1 - 1 }, t.size)
-		stroke.reserveHoles(r)
-		const shape = areaShape(t, t.size)
-		const n = shape ? fillShapeHoles(t.holes, t.size, shape, r, hole ? 1 : 0) : fillHoles(t.holes, t.size, r.x0, r.z0, r.x1 + 1, r.z1 + 1, hole ? 1 : 0)
+		const n = ops.cutHoles(t, this.history, s, areaShape(t, t.size), hole)
 		if (!n) {
 			setStatus(hole ? 'That area is already a hole.' : 'There is no hole in that area.')
 			return
 		}
-		stroke.touchHoles(r)
-		t.markDirty(r.x0, r.z0, r.x1 + 1, r.z1 + 1)
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
 		this.refreshSelectionArea()
 		setStatus(hole ? `Cut a hole of ${n} ${n === 1 ? 'cell' : 'cells'}. Fill hole puts the ground back; ${keysOf('undo')} undoes.` : `Filled ${n} ${n === 1 ? 'cell' : 'cells'} of hole.`)
 	}
@@ -4295,7 +4613,7 @@ export class Engine {
 			setStatus('Select one or more models first (Select tool).')
 			return
 		}
-		const { cmd, fitted, loading } = this.fitGroundCommand(ids, stamp, fit)
+		const { cmd, fitted, loading } = ops.fitGroundCommand(this.terrain, this.objects, ids, stamp, fit)
 		if (cmd) this.history.push(cmd)
 		const what = stamp ? 'Stamped' : 'Fitted the ground to'
 		if (fitted) setStatus(`${what} ${fitted} ${fitted === 1 ? 'model' : 'models'}.${loading ? ` ${loading} still loading, left out.` : ''}`, 5000)
@@ -4307,137 +4625,9 @@ export class Engine {
 	 * Ground dialog's settings, and returns the change for the tool to fold into the placement's undo step.
 	 */
 	fitGroundUnder(id: number, fit: FitOptions): Command | null {
-		const { cmd, loading } = this.fitGroundCommand([id], false, fit)
+		const { cmd, loading } = ops.fitGroundCommand(this.terrain, this.objects, [id], false, fit)
 		if (loading) setStatus('The model is still loading, so the ground was not fitted under it. Models › Fit Ground to Selected Models fits it once it shows.', 5000)
 		return cmd
-	}
-
-	/**
-	 * Fits (or with `stamp`, stamps) the ground to the models `ids` and returns the change as one
-	 * command, already applied but not pushed, with how many models changed the ground and how many
-	 * were left out because they are still loading. Shared by Fit Ground and the Place tool's Fit ground.
-	 */
-	private fitGroundCommand(ids: number[], stamp: boolean, fit: FitOptions): { cmd: Command | null; fitted: number; loading: number } {
-		const t = this.terrain
-		const cs = t.cellSize
-		const V = t.verts
-		const opts: FitOptions = stamp ? { ...fit, margin: 0, mode: 'both', holes: false } : fit
-		const resnap = (r: Rect) => this.objects.markRegionDirty(r.x0 * cs, r.z0 * cs, r.x1 * cs, r.z1 * cs)
-		const stroke = new TerrainStroke(t, stamp ? 'Stamp model into ground' : 'Fit ground to model', { heights: true, holes: true }, resnap)
-		const box = new THREE.Box3()
-		const moved: Array<{ before: WorldObject; after: WorldObject }> = []
-		let fitted = 0
-		let loading = 0
-		for (const id of ids) {
-			if (!this.objects.surfaceBox(id, box)) {
-				loading++
-				continue
-			}
-			// The window reaches past the apron, the ring and the cell the smoothing takes beyond it.
-			const apron = stamp ? 0 : FIT_APRON_CELLS * cs
-			const reach = opts.falloff + apron + cs
-			const x0 = Math.max(0, Math.floor((box.min.x - reach) / cs))
-			const z0 = Math.max(0, Math.floor((box.min.z - reach) / cs))
-			const x1 = Math.min(t.size, Math.ceil((box.max.x + reach) / cs))
-			const z1 = Math.min(t.size, Math.ceil((box.max.z + reach) / cs))
-			if (x1 <= x0 || z1 <= z0) continue
-			const w = x1 - x0 + 1
-			const h = z1 - z0 + 1
-			const ground = new Float32Array(w * h)
-			const floor = new Float32Array(w * h).fill(NaN)
-			const under = new Float32Array(w * h).fill(NaN)
-			const from = box.min.y - 1
-			let lowFloor = Infinity
-			let lowUnder = Infinity
-			for (let z = 0; z < h; z++) {
-				for (let x = 0; x < w; x++) {
-					const vx = x0 + x
-					const vz = z0 + z
-					ground[z * w + x] = t.heights[vz * V + vx]
-					const wx = vx * cs
-					const wz = vz * cs
-					if (wx < box.min.x || wx > box.max.x || wz < box.min.z || wz > box.max.z) continue
-					const u = this.objects.surfaceAt(id, wx, wz, false, from)
-					under[z * w + x] = u
-					if (u < lowUnder) lowUnder = u
-					if (stamp) continue
-					const f = this.objects.surfaceAt(id, wx, wz, true, from)
-					floor[z * w + x] = f
-					if (f < lowFloor) lowFloor = f
-				}
-			}
-			if (stamp) {
-				// Stamp: the ground takes the underside's shape, both ways.
-				floor.set(under)
-			} else {
-				// A floor or underside counts only near the model's lowest one (#208), whatever the ground
-				// does under it: a stable's hayloft and a roof's eaves are far above them, a floor raised on
-				// a foundation is not.
-				for (let i = 0; i < floor.length; i++) {
-					if (floor[i] > lowFloor + fit.reach) floor[i] = NaN
-					if (under[i] > lowUnder + fit.reach) under[i] = NaN
-				}
-			}
-			// A fit levels the ground to the model's base and keeps an apron level around it (#210); a
-			// stamp takes the underside's shape and blends straight out. The base is the origin, raised by
-			// the depth a model on the ground was sunk to (a negative height, from the Place tool's PgDn or
-			// the Inspector), so a farmhouse's stone footing sunk 2 yd stays 2 yd underground.
-			const o = this.objects.objects.get(id)!
-			const sunk = o.parent === undefined ? Math.max(0, -o.yOff) : 0
-			const base = stamp ? NaN : this.objects.worldPlacement(o).pos.y + sunk
-			const r = fitHeights(ground, floor, under, w, h, x0, z0, cs, opts, base, apron)
-			if (!r.changed) continue
-			fitted++
-			// The models on the ground under this one would ride the ground: note where each stood.
-			const before = o.parent === undefined ? t.heightAt(o.x, o.z) : 0
-			const rect = { x0, z0, x1, z1 }
-			stroke.reserveHeights(rect)
-			for (let z = 0; z < h; z++) t.heights.set(r.heights.subarray(z * w, z * w + w), (z0 + z) * V + x0)
-			stroke.touchHeights(rect)
-			t.markDirty(x0, z0, x1, z1)
-			if (r.holes.some((v) => v)) {
-				const cr = { x0, z0, x1: x1 - 1, z1: z1 - 1 }
-				stroke.reserveHoles(cr)
-				for (let z = 0; z < h - 1; z++) for (let x = 0; x < w - 1; x++) if (r.holes[z * (w - 1) + x]) t.holes[(z0 + z) * t.size + x0 + x] = 1
-				stroke.touchHoles(cr)
-			}
-			if (o.parent === undefined) {
-				const dy = before - t.heightAt(o.x, o.z)
-				if (dy !== 0) {
-					const prev = { ...o }
-					o.yOff += dy
-					this.objects.touch(o.id)
-					moved.push({ before: prev, after: { ...o } })
-				}
-			}
-		}
-		const terrainCmd = stroke.finish()
-		if (terrainCmd) {
-			resnap({ x0: 0, z0: 0, x1: t.size, z1: t.size })
-			const moves = moved.length
-				? groupTransformCommand(
-						this.objects,
-						moved.map((m) => m.before),
-						moved.map((m) => m.after),
-					)
-				: null
-			return {
-				cmd: {
-					label: terrainCmd.label,
-					undo: () => {
-						moves?.undo()
-						terrainCmd.undo()
-					},
-					redo: () => {
-						terrainCmd.redo()
-						moves?.redo()
-					},
-				},
-				fitted,
-				loading,
-			}
-		}
-		return { cmd: null, fitted, loading }
 	}
 
 	/** How many cells of the selected area are holes, for the options bar. */
@@ -4445,14 +4635,9 @@ export class Engine {
 		const s = editor.selection
 		if (!s) return 0
 		const t = this.terrain
-		const shape = areaShape(t, t.size)
-		if (!shape) return countHoles(t.holes, t.size, s.x0, s.z0, s.x1, s.z1)
-		let n = 0
-		for (let z = s.z0; z < s.z1; z++) for (let x = s.x0; x < s.x1; x++) if (shape[z * t.size + x] && t.holes[z * t.size + x]) n++
-		return n
+		return ops.holesInArea(t, s, areaShape(t, t.size))
 	}
 
-	/** Copy the selected area (terrain, holes, textures, objects) to the clipboard. */
 	/**
 	 * Copies the selected models, or, with none selected, the selected area (terrain, holes, textures
 	 * and the models in it), to the clipboard.
@@ -4473,11 +4658,14 @@ export class Engine {
 			return false
 		}
 		const shape = areaShape(this.terrain, this.terrain.size)
-		this.clip = copyRegion(this.terrain, this.objects, s, editor.palette, this.doc.liquids, shape ? cellsInRect(shape, this.terrain.size, s) : undefined)
+		const drops: ClipSpawnDrops = { formation: 0, pool: 0, mother: 0 }
+		this.clip = copyRegion(this.terrain, this.objects, s, editor.palette, this.doc.liquids, shape ? cellsInRect(shape, this.terrain.size, s) : undefined, this.doc.spawnLayer.spawns, drops)
 		this.lastCopied = 'area'
 		ui.hasClip = true
 		const liquid = this.clip.liquids?.cells.length ? `, ${this.clip.liquids.cells.length} liquid cells` : ''
-		setStatus(`Copied ${this.clip.w}×${this.clip.h} cells${liquid} and ${this.clip.objects.length} objects. Paste with ${keysOf('paste')} (works in other map tabs too).`)
+		const n = this.clip.spawns?.length ?? 0
+		const spawns = n ? `, ${n} ${n === 1 ? 'spawn' : 'spawns'}` : ''
+		setStatus(`Copied ${this.clip.w}×${this.clip.h} cells${liquid}${spawns} and ${this.clip.objects.length} objects. Paste with ${keysOf('paste')} (works in other map tabs too).${spawnDropsText(drops)}`, 6000)
 		return true
 	}
 
@@ -4534,6 +4722,28 @@ export class Engine {
 	/** The texture looks for the terrain shader, 256 entries of RGBA, and what it was built from. */
 	private lookTex: THREE.DataTexture | null = null
 	private lookFrom: { looks: unknown; palette: unknown } = { looks: null, palette: null }
+
+	/** The symmetry's guide lines over the ground (#182). */
+	private symmetryGuide = new SymmetryGuide()
+	/** What `frame` sets the terrain's editing overlays to, reused every frame. */
+	private overlays: OverlayState = { brushVisible: 0, gridVisible: 0, unpaintable: -1, climbCos: 0, contourStep: 0, chunkLineWorld: 0, maskVisible: 0 }
+
+	/**
+	 * The brush circle as the last frame drew it (its centre, radius and whether it is square), or null
+	 * while the tool has none or the cursor is off the ground: a shared session shows it to the others (#1004).
+	 */
+	brushRing(): { x: number; z: number; r: number; square: boolean } | null {
+		if (!this.overlays.brushVisible) return null
+		const u = this.terrain.material.uniforms
+		const p = u.brushPos.value as THREE.Vector2
+		return { x: p.x, z: p.y, r: u.brushRadius.value as number, square: u.brushSquare.value === 1 }
+	}
+
+	private eyeDir = new THREE.Vector3()
+	/** The 3D view's camera (not the top-down view's): where it is and the way it looks, for a shared session's presence (#1004). The vectors are the engine's own: read them at once. */
+	eye(): { pos: THREE.Vector3; dir: THREE.Vector3 } {
+		return { pos: this.persp.position, dir: this.persp.getWorldDirection(this.eyeDir) }
+	}
 
 	/** Keeps the terrain shader's texture looks (scrolling, overbright) in step with the map's (B-162). */
 	private updateLookTexture(u: Record<string, THREE.IUniform>, time: number) {
@@ -4622,7 +4832,11 @@ export class Engine {
 		setStatus('Paste cancelled.')
 	}
 
+	/** An area paste waits for the world database's next spawn guids (#964), and takes no second click meanwhile. */
+	private pasteWaiting = false
+
 	commitPaste() {
+		if (this.pasteWaiting) return
 		if (this.lastCopied === 'objects') {
 			const at = this.selectTool.pasteWorld
 			if (!this.objectClip || !at) return
@@ -4642,32 +4856,76 @@ export class Engine {
 			return
 		}
 		const at = this.selectTool.pasteAt
-		if (!this.clip || !at) return
+		const clip = this.clip
+		if (!clip || !at) return
+		if (!editor.paste.spawns || !clip.spawns?.length) {
+			this.pasteArea(clip, at.x, at.z, null)
+			return
+		}
+		// The spawns need new guids above the database's, read once a session.
+		const d = this.doc
+		const opts = { ...editor.paste }
+		this.pasteWaiting = true
+		this.spawnActions
+			.pasteIds(clipSpawnNeeds(clip.spawns))
+			.then(
+				(ids) => ids,
+				(err) => {
+					setStatus(`The spawns were not pasted: could not read the world database's next guids (${err}).`, 8000)
+					return null
+				},
+			)
+			.then((ids) => {
+				this.pasteWaiting = false
+				if (d !== this.doc || !ui.pasting) return
+				this.pasteArea(clip, at.x, at.z, ids, opts)
+			})
+	}
+
+	/**
+	 * Pastes the area `clip` with its corner at cell (px, pz) of the active map as one undo step, its
+	 * spawns as new ones with `ids` (none without), and selects the pasted area.
+	 */
+	private pasteArea(clip: MapClip, px: number, pz: number, ids: SpawnIds | null, opts: PasteOptions = { ...editor.paste }) {
+		const layer = this.doc.spawnLayer
+		const terrain = this.terrain
+		let pastedSpawns = 0
+		const addSpawns = ids
+			? (x: number, z: number) => {
+					const list = pasteSpawns(clip.spawns ?? [], x, z, terrain, ids)
+					pastedSpawns = list.length
+					return list.length ? spawnsAdd(layer, list, 'Paste', pastedOriginal) : null
+				}
+			: undefined
 		const cmd = pasteRegion(
 			this.terrain,
 			this.objects,
 			editor.palette,
 			(t) => (editor.palette = t),
-			this.clip,
-			at.x,
-			at.z,
-			{ ...editor.paste },
+			clip,
+			px,
+			pz,
+			{ ...opts, spawns: !!ids && opts.spawns },
 			(r) => {
 				const cs = this.terrain.cellSize
 				this.objects.markRegionDirty(r.x0 * cs, r.z0 * cs, r.x1 * cs, r.z1 * cs)
 			},
 			this.doc.liquids,
+			addSpawns,
 		)
 		if (cmd) this.history.push(cmd)
 		const n = this.terrain.size
 		editor.selection = {
-			x0: Math.max(0, at.x),
-			z0: Math.max(0, at.z),
-			x1: Math.min(n, at.x + this.clip.w),
-			z1: Math.min(n, at.z + this.clip.h),
+			x0: Math.max(0, px),
+			z0: Math.max(0, pz),
+			x1: Math.min(n, px + clip.w),
+			z1: Math.min(n, pz + clip.h),
 		}
 		ui.pasting = false
-		setStatus(`Pasted. ${keysOf('undo')} to undo.`)
+		const copied = ids ? (clip.spawns?.length ?? 0) : 0
+		const off = copied - pastedSpawns
+		const spawns = pastedSpawns ? ` with ${pastedSpawns} new ${pastedSpawns === 1 ? 'spawn' : 'spawns'}${off ? ` (${off} off the map left out)` : ''}, saved with the map's spawns` : ''
+		if (ids || !opts.spawns || !clip.spawns?.length) setStatus(`Pasted${spawns}. ${keysOf('undo')} to undo.`)
 	}
 
 	// ---------------------------------------------------------------- editing API
@@ -4715,11 +4973,11 @@ export class Engine {
 		const L = this.objects
 		const k = this.selBuiltFor
 		const primary = editor.selected?.id
-		if (k.layer !== L || k.version !== L.version || k.terrain !== this.terrain || k.heights !== this.terrain.heightsVersion || k.ids !== editor.selectedIds || k.primary !== primary || k.nudge !== nudge) {
+		if (k.layer !== L || k.version !== L.version || k.terrain !== this.terrain || k.heights !== this.terrain.heightUploadVersion || k.ids !== editor.selectedIds || k.primary !== primary || k.nudge !== nudge) {
 			k.layer = L
 			k.version = L.version
 			k.terrain = this.terrain
-			k.heights = this.terrain.heightsVersion
+			k.heights = this.terrain.heightUploadVersion
 			k.ids = editor.selectedIds
 			k.primary = primary
 			k.nudge = nudge
@@ -4728,7 +4986,14 @@ export class Engine {
 		this.outline.setTerrain(this.terrain)
 		const g = this.selGizmo
 		if (g.on) {
-			this.gizmo.update(g.at, g.radius, g.top, this.viewEye(), g.scalable, true, editor.gizmoLocal ? g.yaw : 0)
+			const fit = this.gizmoFit
+			fit.at.copy(g.at)
+			fit.radius = g.radius
+			fit.top = g.top
+			fit.scalable = g.scalable
+			fit.movable = true
+			fit.yaw = editor.gizmoLocal ? g.yaw : 0
+			this.gizmo.update(this.frameView, fit)
 			// A group's handles work the group as one: no hover cursor from a single model's.
 			if (g.group && this.canvas.style.cursor && !this.gizmoDrag.active) this.canvas.style.cursor = ''
 			return
@@ -4737,7 +5002,14 @@ export class Engine {
 		const s = this.gizmoDrag.selectedSpawn()
 		if (s && this.doc.spawnLayer.boundsOf(s, this.tmpBox)) {
 			const size = this.tmpBox.getSize(this.tmpV)
-			this.gizmo.update(this.spawnGizmoAt.set(s.x, s.y, s.z), Math.max(size.x, size.z) * 0.55, this.tmpBox.max.y, this.viewEye(), false)
+			const fit = this.gizmoFit
+			fit.at.set(s.x, s.y, s.z)
+			fit.radius = Math.max(size.x, size.z) * GIZMO_MODEL_RADIUS
+			fit.top = this.tmpBox.max.y
+			fit.scalable = false
+			fit.movable = false
+			fit.yaw = 0
+			this.gizmo.update(this.frameView, fit)
 		} else this.gizmo.hide()
 		if (this.canvas.style.cursor && !this.gizmoDrag.active) this.canvas.style.cursor = ''
 	}
@@ -4770,7 +5042,7 @@ export class Engine {
 			this.tmpBox.copy(getAsset(one.type).bbox).applyMatrix4(this.objects.matrixOf(one, this.tmpM))
 			const size = this.tmpBox.getSize(this.tmpV)
 			this.objects.worldPosition(one, g.at)
-			g.radius = Math.max(size.x, size.z) * 0.55
+			g.radius = Math.max(size.x, size.z) * GIZMO_MODEL_RADIUS
 			g.top = this.tmpBox.max.y
 			g.scalable = !one.type.startsWith('wmo:')
 			g.yaw = this.objects.worldYaw(one)
@@ -4819,7 +5091,7 @@ export class Engine {
 	private updateHoverVisuals() {
 		const h = this.hovered
 		const on =
-			this.prefs?.hoverOutline !== false &&
+			this.prefs.hoverOutline &&
 			editor.tool === 'select' &&
 			this.pointerInside &&
 			!this.leftDown &&
@@ -4928,7 +5200,7 @@ export class Engine {
 		}
 		const g = this.selGizmo
 		g.at.set(pivot.x, baseY, pivot.z)
-		g.radius = radius * 1.05
+		g.radius = radius * GIZMO_GROUP_RADIUS
 		g.top = topY
 		g.scalable = scalable
 		g.yaw = this.objects.worldYaw(this.selectedObject() ?? sel[0])
@@ -4951,8 +5223,8 @@ export class Engine {
 		let ground = this.groundAt((box.min.x + box.max.x) / 2, (box.min.z + box.max.z) / 2)
 		ground = Math.max(ground, this.groundAt(box.min.x, box.min.z), this.groundAt(box.max.x, box.min.z))
 		ground = Math.max(ground, this.groundAt(box.min.x, box.max.z), this.groundAt(box.max.x, box.max.z))
-		if (box.min.y <= ground + 0.25) return true
-		return selected <= 16 && (props ?? this.overlappingBoxes(o, 1) > 0)
+		if (box.min.y <= ground + GROUND_TOLERANCE) return true
+		return selected <= OVERLAP_CHECK_MAX && (props ?? this.overlappingBoxes(o, 1) > 0)
 	}
 
 	/** The terrain height at a point, or -Infinity off the map or over a hole. */
@@ -5054,6 +5326,8 @@ export class Engine {
 	private scopedFrom: ScopedEffects | null = null
 	private scopedKey = ''
 	private geKey = ''
+	/** What the tufts are built from, reused each frame. */
+	private geInput: GroundEffectInput | null = null
 	private geDensity = ''
 	private geVersion = -1
 	private gePalette: unknown = null
@@ -5068,6 +5342,36 @@ export class Engine {
 		const scoped = plainScoped(editor.scopedEffects)
 		const tables = groundEffectTables()
 		return (tex, gx, gz) => effectAt(palette[tex] ?? '', own, scoped, t.areaIds[gz * side + gx], Math.floor(gx / 16), Math.floor(gz / 16), tables)
+	}
+
+	/**
+	 * Whether the export's effect for a palette texture in paint chunk (gx, gz) is only the texture's
+	 * usual one, the map, its zone and its tile having no choice of their own for it: a region's compile
+	 * then keeps the effect the client's chunk has for that texture (#1033).
+	 */
+	private exportOwnEffect(): (tex: number, gx: number, gz: number) => boolean {
+		const t = this.terrain
+		const side = t.paintChunksPerSide
+		const palette = editor.palette
+		const own = editor.textureEffects
+		const scoped = plainScoped(editor.scopedEffects)
+		return (tex, gx, gz) => chosenEffect(palette[tex] ?? '', own, scoped, t.areaIds[gz * side + gx], Math.floor(gx / 16), Math.floor(gz / 16)) === undefined
+	}
+
+	/**
+	 * The effect palette texture `tex` grows in paint chunk `chunk` of map `d` (the active one): the map's, its
+	 * zone's or its tile's choice, else the client chunk's own (a region opened from the client), else
+	 * the texture's usual one.
+	 */
+	chunkEffect(tex: number, chunk: number, d: MapDocument = this.doc): number {
+		const t = d.terrain
+		const side = t.paintChunksPerSide
+		const gx = chunk % side
+		const gz = Math.floor(chunk / side)
+		const o = this.tileOrigin(d)
+		const chunkOwn = d.clientEffects?.get(clientChunkKey(o.x * 16 + gx, o.y * 16 + gz))
+		// The tile as chunkTileKey counts it (16 paint chunks a tile).
+		return effectAt(editor.palette[tex] ?? '', editor.textureEffects, editor.scopedEffects, t.areaIds[chunk], Math.floor(gx / 16), Math.floor(gz / 16), groundEffectTables(), chunkOwn)
 	}
 
 	/** Where the camera is for the ground effect choices: the zone of the chunk under it and the map's tile. */
@@ -5088,7 +5392,7 @@ export class Engine {
 	 */
 	private updateBakedShadows() {
 		const t = this.terrain
-		t.showBakedShadows(!!this.prefs?.bakedShadows || (editor.tool === 'mapdata' && editor.mapDataMode === 'shadow'))
+		t.showBakedShadows(this.prefs.bakedShadows || (editor.tool === 'mapdata' && editor.mapDataMode === 'shadow'))
 		const doc = this.doc
 		const region = doc.meta.region
 		if (t.bakedRequested || !region || !wow.loaded) return
@@ -5103,11 +5407,7 @@ export class Engine {
 
 	/** The selected area as shadow texels (inclusive), or the whole map. */
 	private shadowRect() {
-		const t = this.terrain
-		const s = editor.selection
-		const n = SHADOW_PER_CELL
-		if (s && s.x1 > s.x0 && s.z1 > s.z0) return { x0: s.x0 * n, z0: s.z0 * n, x1: s.x1 * n - 1, z1: s.z1 * n - 1 }
-		return { x0: 0, z0: 0, x1: t.shadowSide - 1, z1: t.shadowSide - 1 }
+		return ops.shadowRect(this.terrain, editor.selection)
 	}
 
 	/**
@@ -5135,7 +5435,7 @@ export class Engine {
 		// A free-form area bakes its rect, then puts back the texels outside its cells.
 		const shape = areaShape(t, t.size)
 		const side = t.shadowSide
-		const kept = shape ? shadowTexels(out, side, r) : null
+		const kept = shape ? ops.shadowTexels(out, side, r) : null
 		this.shadowBaking = true
 		let n = 0
 		try {
@@ -5163,7 +5463,7 @@ export class Engine {
 		} finally {
 			this.shadowBaking = false
 		}
-		if (shape && kept) n = restoreOutsideShape(out, side, r, kept, shape, t.size, SHADOW_PER_CELL)
+		if (shape && kept) n = ops.restoreOutsideShape(out, side, r, kept, shape, t.size, SHADOW_PER_CELL)
 		// The bake may have ended on another tab; its stroke belongs to the map it started on.
 		stroke.touch(r)
 		const cmd = stroke.finish()
@@ -5191,7 +5491,6 @@ export class Engine {
 		}
 		const doc = this.doc
 		const t = this.terrain
-		const objects = this.objects
 		const s = editor.selection
 		const r = s && s.x1 > s.x0 && s.z1 > s.z0 ? { x0: s.x0, z0: s.z0, x1: s.x1, z1: s.z1 } : { x0: 0, z0: 0, x1: t.size, z1: t.size }
 		const where = s ? 'in the selected area' : 'over the map'
@@ -5218,42 +5517,10 @@ export class Engine {
 			setStatus(`Erosion cancelled; the ground ${where} is as it was.`)
 			return false
 		}
-		const resnap = (q: Rect) => this.objects.markRegionDirty(q.x0 * cs, q.z0 * cs, q.x1 * cs, q.z1 * cs)
-		const stroke = new TerrainStroke(t, s ? 'Erode selection' : 'Erode map', { heights: true, mask: o.mask }, resnap)
-		stroke.reserveHeights(r)
-		let most = 0
-		// With the mask (#242), each vertex's rise in yards: where the drops left their load and scree slid to.
-		const gain = o.mask ? work : null
-		for (let z = 0; z < h; z++) {
-			for (let x = 0; x < w; x++) {
-				const k = z * w + x
-				const i = (r.z0 + z) * V + r.x0 + x
-				const d = weights[k] ? work[k] * cs - t.heights[i] : 0
-				if (gain) gain[k] = d
-				if (!d) continue
-				if (Math.abs(d) > most) most = Math.abs(d)
-				t.heights[i] += d
-			}
-		}
-		t.markDirty(r.x0, r.z0, r.x1, r.z1)
-		stroke.touchHeights(r)
-		objects.markRegionDirty(r.x0 * cs, r.z0 * cs, r.x1 * cs, r.z1 * cs)
-		let settled = 0
-		if (gain) {
-			// The sediment map takes the mask's place, so Fill Mask lays a texture only where the ground settled.
-			const R = t.splatRes
-			const all = { x0: 0, z0: 0, x1: R - 1, z1: R - 1 }
-			stroke.reserveMask(all)
-			t.mask.fill(0)
-			settled = settledMask(gain, w, h, r.x0, r.z0, R / t.size, SETTLED_FULL, t.mask, R)
-			stroke.touchMask(all)
-			t.markMaskDirty()
-		}
-		const cmd = stroke.finish()
-		if (cmd) doc.history.push(cmd)
-		if (gain && doc === this.doc) this.refreshMaskState()
-		const masked = !gain ? '' : settled ? `; the mask holds where it settled (Paint › Fill Mask with Paint Texture lays a texture there)` : '; nothing settled enough to mask'
-		setStatus(`Eroded the ground ${where}: up to ${most.toFixed(1)} yd moved${masked}.`, gain ? 8000 : 4000)
+		const { most, settled } = ops.applyErosion(t, doc.history, doc.objects, r, w, h, work, weights, !!o.mask, s ? 'Erode selection' : 'Erode map')
+		if (o.mask && doc === this.doc) this.refreshMaskState()
+		const masked = !o.mask ? '' : settled ? `; the mask holds where it settled (Paint › Fill Mask with Paint Texture lays a texture there)` : '; nothing settled enough to mask'
+		setStatus(`Eroded the ground ${where}: up to ${most.toFixed(1)} yd moved${masked}.`, o.mask ? 8000 : 4000)
 		return true
 	}
 
@@ -5312,7 +5579,7 @@ export class Engine {
 			setStatus(`${mode === 'smooth' ? 'Smoothing' : 'The pass was'} cancelled; the ground ${where} is as it was.`)
 			return false
 		}
-		const resnap = (q: Rect) => doc.objects.markRegionDirty(q.x0 * cs, q.z0 * cs, q.x1 * cs, q.z1 * cs)
+		const resnap = ops.resnapper(t, doc.objects)
 		const verb = { smooth: 'Smooth', raise: 'Raise', lower: 'Lower', flatten: 'Flatten', roughen: 'Roughen' }[mode]
 		const stroke = new TerrainStroke(t, `${verb} ${s ? 'selection' : 'map'}`, { heights: true }, resnap)
 		stroke.reserveHeights(r)
@@ -5360,7 +5627,7 @@ export class Engine {
 		try {
 			const doc = this.doc
 			const folder = doc.meta.region?.mapName
-			if (!doc.meta.vmangos && folder !== undefined) await this.loadMapIds()
+			if (!doc.meta.vmangos && folder !== undefined) await this.maps.load()
 			const { openScript } = await import('../script/luaRun')
 			if (this.doc !== doc) return null
 			const host = this.scriptHost(print)
@@ -5380,7 +5647,7 @@ export class Engine {
 		const doc = this.doc
 		const m = doc.meta
 		const folder = m.region?.mapName
-		const mapId = m.vmangos ? m.vmangos.mapId : folder !== undefined ? (this.mapIds?.get(folder.toLowerCase()) ?? -1) : -1
+		const mapId = m.vmangos ? m.vmangos.mapId : folder !== undefined ? (this.maps.idByFolder(folder) ?? -1) : -1
 		const c = this.controller
 		const s = editor.selection
 		return new EngineScriptHost(
@@ -5398,15 +5665,12 @@ export class Engine {
 				areaAt: (x, z) => this.areaAt(x, z),
 				area: s && s.x1 > s.x0 && s.z1 > s.z0 ? { x0: s.x0, z0: s.z0, x1: s.x1, z1: s.z1 } : null,
 				loadImage: loadScriptImage,
+				files: scriptFiles,
 				palette: () => editor.palette,
 				setPalette: (p) => (editor.palette = p),
-				effect: (tex, chunk) => {
-					const t = doc.terrain
-					const side = t.paintChunksPerSide
-					const gx = chunk % side
-					const gz = Math.floor(chunk / side)
-					return effectAt(editor.palette[tex] ?? '', editor.textureEffects, editor.scopedEffects, t.areaIds[chunk], Math.floor(gx / 16), Math.floor(gz / 16), groundEffectTables())
-				},
+				effect: (tex, chunk) => this.chunkEffect(tex, chunk, doc),
+				scopedEffects: () => editor.scopedEffects,
+				setScopedEffects: (s) => (editor.scopedEffects = s),
 			},
 			label,
 		)
@@ -5420,7 +5684,7 @@ export class Engine {
 		host: (label) => {
 			if (this.refuseInWorld()) return null
 			// The map's ID comes from the client's list, read in the background the first time.
-			if (!this.doc.meta.vmangos && this.doc.meta.region) void this.loadMapIds()
+			if (!this.doc.meta.vmangos && this.doc.meta.region) void this.maps.load()
 			return { host: this.scriptHost((t) => scriptSay(t), label), history: this.doc.history }
 		},
 		after: () => this.syncSelection(),
@@ -5441,15 +5705,15 @@ export class Engine {
 	 */
 	private groundTop(): number {
 		const t = this.terrain
-		// Edits still waiting for the frame bump heightsVersion here, so the key sees them.
+		// Edits still waiting for the frame bump heightUploadVersion here, so the key sees them.
 		t.update(this.renderer)
 		const k = this.groundTopKey
-		if (k.terrain === t && k.version === t.heightsVersion) return k.top
+		if (k.terrain === t && k.version === t.heightUploadVersion) return k.top
 		let top = -Infinity
 		const hs = t.heights
 		for (let i = 0; i < hs.length; i++) if (hs[i] > top) top = hs[i]
 		k.terrain = t
-		k.version = t.heightsVersion
+		k.version = t.heightUploadVersion
 		k.top = top
 		return top
 	}
@@ -5486,13 +5750,13 @@ export class Engine {
 		const ground = this.groundTop()
 		const top = editor.waterEnabled ? Math.max(editor.waterLevel, ground) : ground
 		// Models stand up to a few hundred yards above the ground; the camera is far above that.
-		this.minimapShot = { cx: (x0 + x1) / 2, cz: (z0 + z1) / 2, halfX: (x1 - x0) / 2, halfZ: (z1 - z0) / 2, top: top + 400 }
+		this.minimapShot = { cx: (x0 + x1) / 2, cz: (z0 + z1) / 2, halfX: (x1 - x0) / 2, halfZ: (z1 - z0) / 2, top: top + SHOT_HEADROOM }
 		const ss = Math.max(1, Math.min(4, Math.floor(this.renderer.capabilities.maxTextureSize / Math.max(w, h))))
 		const bigW = w * ss
 		const bigH = h * ss
 		// From that height the deepest ground may lie past the top-down view's far plane.
 		const far = this.ortho.far
-		this.ortho.far = ORTHO_HEIGHT + 400 + 20000
+		this.ortho.far = ORTHO_HEIGHT + SHOT_HEADROOM + SHOT_DEPTH
 		// The shot is no frame of the view: the meter books none of it to the frame's sections.
 		const metered = this.meter.on
 		this.meter.on = false
@@ -5500,75 +5764,54 @@ export class Engine {
 			// Readied for the ortho camera (updateTopDown reads minimapShot), without drawing the view or
 			// moving the clock.
 			this.simulate(0, this.timer.getElapsed())
-			const u = t.material.uniforms
-			const saved: Array<[THREE.IUniform, unknown]> = []
-			const set = (key: string, v: unknown) => {
-				const un = u[key]
-				if (!un) return
-				saved.push([un, typeof un.value === 'object' && un.value && 'clone' in un.value ? (un.value as THREE.Vector4).clone() : un.value])
-				if (un.value instanceof THREE.Vector4) un.value.set(0, 0, 0, 0)
-				else un.value = v
-			}
-			set('brushVisible', 0)
-			set('gridVisible', 0)
-			set('chunkLineWorld', 0)
-			set('contourStep', 0)
-			set('climbCos', 0)
-			set('selMode', 0)
-			set('mapDataMode', 0)
-			set('maskVisible', 0)
-			set('unpaintable', -1)
-			set('chunkHover', null)
-			set('refOpacity', 0)
-			set('refEdit', 0)
-			const keep = new Set<THREE.Object3D>([t.group, this.water.mesh, this.water.floor, this.doc.liquidRenderer.group, this.effects.group])
-			if (models !== 'none') keep.add(this.objects.group)
-			const hidden: THREE.Object3D[] = []
-			if (models === 'buildings') {
-				for (const m of this.objects.group.children) {
-					if (!m.visible || String(m.userData.type ?? '').startsWith('wmo:')) continue
-					m.visible = false
-					hidden.push(m)
+			// The editing overlays stay out of the shot, which is written into the client (#561).
+			const pix = withOverlaysOff(t.material.uniforms, () => {
+				const keep = new Set<THREE.Object3D>([t.group, this.water.mesh, this.water.floor, this.doc.liquidRenderer.group, this.effects.group])
+				if (models !== 'none') keep.add(this.objects.group)
+				const hidden: THREE.Object3D[] = []
+				if (models === 'buildings') {
+					for (const m of this.objects.group.children) {
+						if (!m.visible || String(m.userData.type ?? '').startsWith('wmo:')) continue
+						m.visible = false
+						hidden.push(m)
+					}
 				}
-			}
-			for (const c of this.scene.children) {
-				// Lights stay, so no shader is rebuilt for another light count.
-				if (!c.visible || keep.has(c) || (c as THREE.Light).isLight) continue
-				c.visible = false
-				hidden.push(c)
-			}
-			const background = this.scene.background
-			this.scene.background = new THREE.Color(0, 0, 0)
-			let rt = this.minimapTarget
-			if (!rt || rt.width !== bigW || rt.height !== bigH) {
-				rt?.dispose()
-				rt = this.minimapTarget = new THREE.WebGLRenderTarget(bigW, bigH, { samples: 0 })
-				rt.texture.colorSpace = THREE.SRGBColorSpace
-				// three tone maps and converts to sRGB only when drawing to the screen or to an XR target, and
-				// the minimap should look as the editor's view does. Stored as plain bytes, not as an sRGB
-				// texture, which would encode the shader's already encoded colours a second time.
-				;(rt as THREE.WebGLRenderTarget & { isXRRenderTarget: boolean }).isXRRenderTarget = true
-				rt.texture.internalFormat = 'RGBA8'
-			}
-			const pix = new Uint8Array(bigW * bigH * 4)
-			const prev = this.renderer.getRenderTarget()
-			try {
-				this.renderer.setRenderTarget(rt)
-				this.renderer.clear()
-				this.renderer.render(this.scene, this.ortho)
-				this.renderer.readRenderTargetPixels(rt, 0, 0, bigW, bigH, pix)
-				if (this.renderer.getContext().isContextLost()) throw new Error('the viewport lost its WebGL context; try again once it is back')
-			} finally {
-				this.renderer.setRenderTarget(prev)
-				this.scene.background = background
-				for (const c of hidden) c.visible = true
-				// The shot drew the shadow maps without what it hid; the view's next frame draws them again.
-				this.prefsChanged = true
-				for (const [un, v] of saved) {
-					if (un.value instanceof THREE.Vector4 && v instanceof THREE.Vector4) un.value.copy(v)
-					else un.value = v
+				for (const c of this.scene.children) {
+					// Lights stay, so no shader is rebuilt for another light count.
+					if (!c.visible || keep.has(c) || (c as THREE.Light).isLight) continue
+					c.visible = false
+					hidden.push(c)
 				}
-			}
+				const background = this.scene.background
+				this.scene.background = new THREE.Color(0, 0, 0)
+				let rt = this.minimapTarget
+				if (!rt || rt.width !== bigW || rt.height !== bigH) {
+					rt?.dispose()
+					rt = this.minimapTarget = new THREE.WebGLRenderTarget(bigW, bigH, { samples: 0 })
+					rt.texture.colorSpace = THREE.SRGBColorSpace
+					// three tone maps and converts to sRGB only when drawing to the screen or to an XR target, and
+					// the minimap should look as the editor's view does. Stored as plain bytes, not as an sRGB
+					// texture, which would encode the shader's already encoded colours a second time.
+					;(rt as THREE.WebGLRenderTarget & { isXRRenderTarget: boolean }).isXRRenderTarget = true
+					rt.texture.internalFormat = 'RGBA8'
+				}
+				const pix = new Uint8Array(bigW * bigH * 4)
+				const prev = this.renderer.getRenderTarget()
+				try {
+					this.renderer.setRenderTarget(rt)
+					this.renderer.clear()
+					this.renderer.render(this.scene, this.ortho)
+					this.renderer.readRenderTargetPixels(rt, 0, 0, bigW, bigH, pix)
+					if (this.renderer.getContext().isContextLost()) throw new Error('the viewport lost its WebGL context; try again once it is back')
+				} finally {
+					this.renderer.setRenderTarget(prev)
+					this.scene.background = background
+					for (const c of hidden) c.visible = true
+					// The shot drew the shadow maps without what it hid; the view's next frame draws them again.
+					this.prefsChanged = true
+				}
+				return pix
+			})
 			// Averaged down ss by ss, and turned upright: GL reads the bottom row first.
 			const out = new Uint8Array(w * h * 4)
 			const n = ss * ss
@@ -5609,29 +5852,11 @@ export class Engine {
 	}
 
 	/** Lights the baked shadow texels of a rect (inclusive), as one undo step; `where` names it in the status. */
-	private clearShadowRect(r: { x0: number; z0: number; x1: number; z1: number }, where: string) {
+	private clearShadowRect(r: Rect, where: string) {
 		const t = this.terrain
-		if (!t.shadow) {
-			setStatus('The map has no baked shadows.')
-			return
-		}
-		const stroke = new ShadowStroke(t, `Clear shadows ${where}`)
-		stroke.reserve(r)
-		const data = t.shadow
-		const shape = areaShape(t, t.size)
-		const n = SHADOW_PER_CELL
-		for (let z = r.z0; z <= r.z1; z++) {
-			if (!shape) {
-				data.fill(0, z * t.shadowSide + r.x0, z * t.shadowSide + r.x1 + 1)
-				continue
-			}
-			// A free-form area: only the texels of its cells.
-			for (let x = r.x0; x <= r.x1; x++) if (shape[Math.floor(z / n) * t.size + Math.floor(x / n)]) data[z * t.shadowSide + x] = 0
-		}
-		stroke.touch(r)
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
-		setStatus(cmd ? `Cleared the baked shadows ${where}.` : `There were no baked shadows ${where}.`)
+		const cleared = ops.clearShadowRect(t, this.history, r, areaShape(t, t.size), `Clear shadows ${where}`)
+		if (cleared === null) setStatus('The map has no baked shadows.')
+		else setStatus(cleared ? `Cleared the baked shadows ${where}.` : `There were no baked shadows ${where}.`)
 	}
 
 	/** Keeps the grass tufts around the camera current (see GroundEffectLayer). */
@@ -5642,7 +5867,7 @@ export class Engine {
 		if (!tables) return
 		// What the build depends on besides the ground: the palette, the map's own effects, the density
 		// and the buildings (any object change, since the cells under a building grow nothing).
-		const density = this.prefs?.groundEffectDensity ?? 'normal'
+		const density = this.prefs.groundEffectDensity
 		// The key is rebuilt only when one of them changed: the palette, the map's effects and the scoped ones
 		// are replaced as a whole on every edit, so identity tells.
 		const version = this.objects.version
@@ -5660,16 +5885,20 @@ export class Engine {
 			this.geKey = k + this.scopedKey
 		}
 		const key = this.geKey
+		const input = (this.geInput ??= { palette: editor.palette, own: editor.textureEffects, tables, key, objects: this.objects, frill: 0, scoped: editor.scopedEffects, origin: { x: 0, y: 0 }, client: null })
+		input.palette = editor.palette
+		input.own = editor.textureEffects
+		input.tables = tables
+		input.key = key
+		input.objects = this.objects
+		input.frill = frillDensity(density)
+		input.scoped = editor.scopedEffects
+		input.client = this.doc.clientEffects
 		// The client seeds each chunk's tufts by its place in the client's map: a region's tiles start at its first.
-		const origin = this.tileOrigin(this.doc)
+		tileOrigin(this.doc.meta, input.origin)
 		// Tufts show as far as the fade lets them, which is farther at the corners of a wide view.
 		layer.reach = tuftReach(this.persp.fov, this.persp.aspect)
-		layer.update(this.viewEye(), editor.palette, editor.textureEffects, tables, key, performance.now(), this.objects, frillDensity(density), editor.scopedEffects, origin.x, origin.y)
-	}
-
-	/** How many grass tufts are drawn now, for the status bar. */
-	tuftCount(): number {
-		return this.doc.groundEffects.count
+		layer.update(this.frameView, input)
 	}
 
 	/** Keyboard editing of the selected objects applies in the Select and Place tools. */
@@ -5694,7 +5923,7 @@ export class Engine {
 		const now = performance.now()
 		const s = this.nudgeSession
 		const key = targets.map((o) => o.id).join(',')
-		const continuing = !!s && s.key === key && this.history.peek() === s.cmd && now - s.time < 1500
+		const continuing = !!s && s.key === key && this.history.peek() === s.cmd && now - s.time < NUDGE_MERGE_MS
 		const before = continuing ? s.before : targets.map((o) => ({ ...o }))
 		const yaw = this.controller.yaw
 		const fx = -Math.sin(yaw)
@@ -5738,7 +5967,7 @@ export class Engine {
 		const now = performance.now()
 		const s = this.nudgeSession
 		const key = targets.map((o) => o.id).join(',')
-		const continuing = !!s && s.key === key && this.history.peek() === s.cmd && now - s.time < 1500
+		const continuing = !!s && s.key === key && this.history.peek() === s.cmd && now - s.time < NUDGE_MERGE_MS
 		const before = continuing ? s.before : targets.map((o) => ({ ...o }))
 		for (const o of targets) {
 			if (roll) o.tiltZ = stepTilt(o.tiltZ ?? 0, degrees)
@@ -5788,11 +6017,11 @@ export class Engine {
 			setStatus('Stopped the path test.', 2000)
 			return true
 		}
-		if (ui.pasting && this.lastCopied === 'area' && (e.key === 'r' || e.key === 'R')) {
+		if (ui.pasting && this.lastCopied === 'area' && pressed('spin', e)) {
 			this.rotateClip()
 			return true
 		}
-		if (ui.pasting && this.lastCopied === 'objects' && (e.key === 'r' || e.key === 'R')) {
+		if (ui.pasting && this.lastCopied === 'objects' && pressed('spin', e)) {
 			this.turnPastedModels((e.shiftKey ? 1 : -1) * THREE.MathUtils.degToRad(45))
 			return true
 		}
@@ -5802,43 +6031,50 @@ export class Engine {
 		const step = big ? 4 : 0.5
 		const lift = big ? 2 : 0.25
 		const spin = THREE.MathUtils.degToRad(e.altKey ? 5 : 15)
-		switch (e.key) {
-			case 'ArrowLeft':
-				if (e.altKey) this.nudgeSelected(0, 0, 0, spin)
-				else this.nudgeSelected(-step, 0, 0, 0)
-				return true
-			case 'ArrowRight':
-				if (e.altKey) this.nudgeSelected(0, 0, 0, -spin)
-				else this.nudgeSelected(step, 0, 0, 0)
-				return true
-			case 'ArrowUp':
-				if (e.altKey) this.nudgeSelected(0, 0, lift, 0)
-				else this.nudgeSelected(0, step, 0, 0)
-				return true
-			case 'ArrowDown':
-				if (e.altKey) this.nudgeSelected(0, 0, -lift, 0)
-				else this.nudgeSelected(0, -step, 0, 0)
-				return true
-			case 'PageUp':
-				this.nudgeSelected(0, 0, lift, 0)
-				return true
-			case 'PageDown':
-				this.nudgeSelected(0, 0, -lift, 0)
-				return true
-			case 'r':
-			case 'R':
-				this.nudgeSelected(0, 0, 0, e.shiftKey ? -spin : spin)
-				return true
-			case 'Delete':
-			case 'Backspace':
-				this.deleteSelected()
-				return true
-			case 'Escape':
-				selectObjects(this.objects, [])
-				return true
-			case 'h':
-				this.toggleHideSelected()
-				return true
+		// The keys are the shortcut table's own rows (#711), so the Hotkey Manager moves them; Alt and Shift stay the fine and big steps.
+		if (pressed('nudgeLeft', e)) {
+			if (e.altKey) this.nudgeSelected(0, 0, 0, spin)
+			else this.nudgeSelected(-step, 0, 0, 0)
+			return true
+		}
+		if (pressed('nudgeRight', e)) {
+			if (e.altKey) this.nudgeSelected(0, 0, 0, -spin)
+			else this.nudgeSelected(step, 0, 0, 0)
+			return true
+		}
+		if (pressed('nudgeForward', e)) {
+			if (e.altKey) this.nudgeSelected(0, 0, lift, 0)
+			else this.nudgeSelected(0, step, 0, 0)
+			return true
+		}
+		if (pressed('nudgeBack', e)) {
+			if (e.altKey) this.nudgeSelected(0, 0, -lift, 0)
+			else this.nudgeSelected(0, -step, 0, 0)
+			return true
+		}
+		if (pressed('liftUp', e)) {
+			this.nudgeSelected(0, 0, lift, 0)
+			return true
+		}
+		if (pressed('liftDown', e)) {
+			this.nudgeSelected(0, 0, -lift, 0)
+			return true
+		}
+		if (pressed('spin', e)) {
+			this.nudgeSelected(0, 0, 0, e.shiftKey ? -spin : spin)
+			return true
+		}
+		if (pressed('deleteSelected', e)) {
+			this.deleteSelected()
+			return true
+		}
+		if (pressed('escDeselect', e)) {
+			selectObjects(this.objects, [])
+			return true
+		}
+		if (pressed('hideSelected', e)) {
+			this.toggleHideSelected()
+			return true
 		}
 		return false
 	}
@@ -5894,12 +6130,12 @@ export class Engine {
 		this.history.push(addedCommand(this.objects, added, 'Import object list'))
 	}
 
-	/** Sculpt's Vertex mode: flatten the selected vertices to their mean height, or clear the selection. */
 	/** Runs `fn` on the Path tool, for the options bar's path controls (#167). */
 	path<T>(fn: (tool: PathTool, ctx: ToolContext) => T): T {
 		return fn(this.pathTool, this.ctx)
 	}
 
+	/** Sculpt's Vertex mode: flatten the selected vertices to their mean height, or clear the selection. */
 	vertexAction(action: 'flatten' | 'clear') {
 		;(this.tools.sculpt as SculptTool).vertexAction(this.ctx, action)
 	}
@@ -5910,74 +6146,43 @@ export class Engine {
 	 */
 	removeDuplicateModels() {
 		if (this.refuseInWorld()) return
-		const seen = new Map<string, WorldObject>()
-		const dupes: WorldObject[] = []
-		for (const o of this.objects.objects.values()) {
-			const key = [o.type, o.x, o.z, o.yOff, o.rotY, o.scale, o.parent ?? ''].map((v) => (typeof v === 'number' ? Math.round(v * 100) : v)).join('|')
-			if (seen.has(key)) dupes.push(o)
-			else seen.set(key, o)
-		}
+		const dupes = ops.duplicateModels(this.objects.objects.values())
 		if (dupes.length === 0) {
 			setStatus('No duplicate models.')
 			return
 		}
-		const cmd = removedCommand(this.objects, dupes)
-		cmd.redo()
-		this.history.push(cmd)
+		ops.removeModels(this.objects, this.history, dupes)
 		this.syncSelection()
 		setStatus(`Removed ${dupes.length} duplicate ${dupes.length === 1 ? 'model' : 'models'}. Undo restores them.`)
 	}
 
 	/**
-	 * Noggit Red's Assist › Clean up, on the client tile under the camera target (#45), one undo step
-	 * each: the height to zero, the textures back to each chunk's base, the textures replaced by the
-	 * paint texture alone, each chunk's duplicate textures merged, every model removed, or the
-	 * duplicate models removed.
-	 */
-	/**
 	 * The client tile under the camera target: its index in the map, its first vertex and a name for
 	 * the status bar (the client's tile numbers in a region), or null off the map.
 	 */
 	tileUnderCamera(): { tx: number; tz: number; x0: number; z0: number; cells: number; name: string } | null {
-		const t = this.terrain
 		const target = this.controller.target
-		const tiles = Math.max(1, Math.round(t.size / TILE_CELLS))
-		const tx = Math.floor(target.x / (TILE_CELLS * t.cellSize))
-		const tz = Math.floor(target.z / (TILE_CELLS * t.cellSize))
-		if (tx < 0 || tz < 0 || tx >= tiles || tz >= tiles) return null
+		const tile = ops.tileAt(this.terrain, target.x, target.z)
+		if (!tile) return null
 		const block = editor.regionBlock
-		const name = block ? `tile ${block.x + tx}, ${block.y + tz}` : `tile ${tx}, ${tz}`
-		return { tx, tz, x0: tx * TILE_CELLS, z0: tz * TILE_CELLS, cells: TILE_CELLS, name }
+		const name = block ? `tile ${block.x + tile.tx}, ${block.y + tile.tz}` : `tile ${tile.tx}, ${tile.tz}`
+		return { ...tile, name }
 	}
 
 	/** The lowest and highest ground on the tile under the camera, or on the whole map (Noggit Red's Auto Heights). */
 	heightRange(scope: 'map' | 'tile'): [number, number] | null {
-		const t = this.terrain
-		const side = t.verts
-		let x0 = 0,
-			z0 = 0,
-			x1 = side - 1,
-			z1 = side - 1
-		if (scope === 'tile') {
-			const tile = this.tileUnderCamera()
-			if (!tile) return null
-			x0 = tile.x0
-			z0 = tile.z0
-			x1 = Math.min(side - 1, x0 + tile.cells)
-			z1 = Math.min(side - 1, z0 + tile.cells)
-		}
-		let lo = Infinity,
-			hi = -Infinity
-		for (let z = z0; z <= z1; z++) {
-			for (let x = x0; x <= x1; x++) {
-				const h = t.heights[z * side + x]
-				lo = Math.min(lo, h)
-				hi = Math.max(hi, h)
-			}
-		}
-		return [lo, hi]
+		if (scope === 'map') return ops.heightRange(this.terrain)
+		const tile = this.tileUnderCamera()
+		if (!tile) return null
+		return ops.heightRange(this.terrain, { x0: tile.x0, z0: tile.z0, x1: tile.x0 + tile.cells, z1: tile.z0 + tile.cells })
 	}
 
+	/**
+	 * Noggit Red's Assist › Clean up, on the client tile under the camera target (#45), one undo step
+	 * each: the height to zero, the textures back to each chunk's base, the textures replaced by the
+	 * paint texture alone, each chunk's duplicate textures merged, every model removed, the
+	 * duplicate models removed, or the baked shadows cleared.
+	 */
 	cleanUpTile(what: 'height' | 'textures' | 'setBase' | 'textureDuplicates' | 'models' | 'duplicateModels' | 'shadows') {
 		if (this.refuseInWorld()) return
 		const t = this.terrain
@@ -5987,95 +6192,34 @@ export class Engine {
 			return
 		}
 		const { tx, tz, name } = tile
-		const x0 = tx * TILE_CELLS * t.cellSize,
-			z0 = tz * TILE_CELLS * t.cellSize
-		const x1 = x0 + TILE_CELLS * t.cellSize,
-			z1 = z0 + TILE_CELLS * t.cellSize
+		const history = this.history
 		if (what === 'shadows') {
 			// Noggit Red's Clear shadows (Assist › Clean up): the tile's baked shadows, all lit.
-			const n = TILE_CELLS * SHADOW_PER_CELL
-			this.clearShadowRect({ x0: tx * n, z0: tz * n, x1: (tx + 1) * n - 1, z1: (tz + 1) * n - 1 }, `on ${name}`)
+			this.clearShadowRect(ops.tileShadowRect(tx, tz), `on ${name}`)
 			return
 		}
 		if (what === 'models' || what === 'duplicateModels') {
-			const roots = [...this.objects.objects.values()].filter((o) => o.parent === undefined && o.x >= x0 && o.x < x1 && o.z >= z0 && o.z < z1)
-			let gone: WorldObject[]
-			if (what === 'models') {
-				const ids = new Set<number>()
-				for (const o of roots) {
-					ids.add(o.id)
-					for (const d of this.objects.descendantIds(o.id)) ids.add(d)
-				}
-				gone = [...ids].map((id) => this.objects.objects.get(id)!).filter(Boolean)
-			} else {
-				const seen = new Set<string>()
-				gone = []
-				for (const o of roots) {
-					const key = [o.type, o.x, o.z, o.yOff, o.rotY, o.scale].map((v) => (typeof v === 'number' ? Math.round(v * 100) : v)).join('|')
-					if (seen.has(key)) gone.push(o)
-					else seen.add(key)
-				}
-			}
+			const roots = ops.tileRoots(t, this.objects, tx, tz)
+			const gone = what === 'models' ? ops.withDescendants(this.objects, roots) : ops.duplicateModels(roots)
 			if (!gone.length) {
 				setStatus(`No ${what === 'models' ? '' : 'duplicate '}models on ${name}.`, 3000)
 				return
 			}
-			const cmd = removedCommand(this.objects, gone)
-			cmd.label = what === 'models' ? `Clear models on ${name}` : `Remove duplicate models on ${name}`
-			cmd.redo()
-			this.history.push(cmd)
+			ops.removeModels(this.objects, history, gone, what === 'models' ? `Clear models on ${name}` : `Remove duplicate models on ${name}`)
 			this.syncSelection()
 			setStatus(`Removed ${gone.length} ${gone.length === 1 ? 'model' : 'models'} on ${name}. Undo restores them.`, 4000)
 			return
 		}
 		if (what === 'height') {
-			const r = { x0: tx * TILE_CELLS, z0: tz * TILE_CELLS, x1: Math.min(t.size, (tx + 1) * TILE_CELLS), z1: Math.min(t.size, (tz + 1) * TILE_CELLS) }
-			const cs = t.cellSize
-			const stroke = new TerrainStroke(t, `Clear height on ${name}`, { heights: true }, (q) => this.objects.markRegionDirty(q.x0 * cs, q.z0 * cs, q.x1 * cs, q.z1 * cs))
-			stroke.reserveHeights(r)
-			for (let z = r.z0; z <= r.z1; z++) for (let x = r.x0; x <= r.x1; x++) t.heights[z * t.verts + x] = 0
-			t.markDirty(r.x0, r.z0, r.x1, r.z1)
-			stroke.touchHeights(r)
-			this.objects.markRegionDirty(x0, z0, x1, z1)
-			const cmd = stroke.finish()
-			if (cmd) this.history.push(cmd)
+			ops.clearTileHeights(t, history, this.objects, tx, tz, `Clear height on ${name}`)
 			return
 		}
-		const side = t.paintChunksPerSide
-		const chunks: number[] = []
-		for (let cz = tz * TILE_PAINT_CHUNKS; cz < (tz + 1) * TILE_PAINT_CHUNKS && cz < side; cz++) {
-			for (let cx = tx * TILE_PAINT_CHUNKS; cx < (tx + 1) * TILE_PAINT_CHUNKS && cx < side; cx++) chunks.push(cz * side + cx)
-		}
-		const per = t.splatRes / side
-		const forTexels = (c: number, fn: (o: number) => void) => {
-			const px = (c % side) * per,
-				pz = Math.floor(c / side) * per
-			for (let z = pz; z < pz + per; z++) for (let x = px; x < px + per; x++) fn((z * t.splatRes + x) * SLOTS)
-		}
-		if (what === 'textures') {
-			this.editChunks(`Clear textures on ${name}`, chunks, (c) => forTexels(c, (o) => resetTexel(t.weights, o, 1)))
-		} else if (what === 'setBase') {
-			const tex = editor.paintLayer
-			this.editChunks(`Clear textures and set base on ${name}`, chunks, (c) => {
-				t.chunkSlots[c * SLOTS] = tex
-				for (let k = 1; k < SLOTS; k++) t.chunkSlots[c * SLOTS + k] = NO_TEXTURE
-				forTexels(c, (o) => {
-					t.weights[o] = 255
-					t.weights[o + 1] = t.weights[o + 2] = t.weights[o + 3] = 0
-				})
-			})
-		} else {
-			const dupes = chunks.filter((c) => {
-				const s = t.chunkSlots.subarray(c * SLOTS, c * SLOTS + SLOTS)
-				return s.some((tex, k) => tex !== NO_TEXTURE && s.indexOf(tex) !== k)
-			})
-			if (!dupes.length) {
-				setStatus(`No duplicate textures on ${name}.`, 3000)
-				return
-			}
-			let merged = 0
-			this.editChunks(`Remove texture duplicates on ${name}`, dupes, (c) => (merged += mergeDuplicateSlots(side, t.splatRes, t.chunkSlots, t.weights, c)))
-			setStatus(`Merged ${merged} duplicate texture layer${merged === 1 ? '' : 's'} on ${name}.`, 3000)
+		const chunks = ops.tileChunks(t, tx, tz)
+		if (what === 'textures') ops.clearChunkTextures(t, history, chunks, `Clear textures on ${name}`)
+		else if (what === 'setBase') ops.setChunkBase(t, history, chunks, editor.paintLayer, `Clear textures and set base on ${name}`)
+		else {
+			const merged = ops.mergeChunkDuplicates(t, history, chunks, `Remove texture duplicates on ${name}`)
+			setStatus(merged ? `Merged ${merged} duplicate texture layer${merged === 1 ? '' : 's'} on ${name}.` : `No duplicate textures on ${name}.`, 3000)
 		}
 	}
 
@@ -6237,6 +6381,35 @@ export class Engine {
 	}
 
 	/**
+	 * Swap sign (#843): replaces each selected sign doodad with sign model `type` (`m2:`), keeping its
+	 * place, turn, tilt, scale and attachments, as Replace with Copied Model does. Models that are not
+	 * signs are left as they are. One undo step.
+	 */
+	swapSelectedSigns(type: string) {
+		if (!isSignModel(type)) return
+		const changed: Array<{ id: number; from: string; to: string }> = []
+		for (const id of editor.selectedIds) {
+			const o = this.objects.objects.get(id)
+			if (o && o.type !== type && isSignModel(o.type)) changed.push({ id, from: o.type, to: type })
+		}
+		if (!changed.length) return
+		this.retype(changed, changed.length === 1 ? 'Swap sign' : `Swap ${changed.length} signs`)
+		setStatus(`Swapped ${changed.length === 1 ? 'the sign' : `${changed.length} signs`} for ${displayName(type)}.`, 4000)
+	}
+
+	/**
+	 * Import from Blender (#290): swaps model `id`, still of type `from`, for model `to` (the one written
+	 * from Blender), keeping its place, turn, tilt, scale and attachments. One undo step. False when the
+	 * model is gone or changed meanwhile, or already is `to`.
+	 */
+	swapModel(id: number, from: string, to: string): boolean {
+		const o = this.objects.objects.get(id)
+		if (!o || o.type !== from || from === to) return false
+		this.retype([{ id, from, to }], 'Import from Blender')
+		return true
+	}
+
+	/**
 	 * Stands the selected models upright again, as noggit's Reset rotation (Ctrl+R,
 	 * `moveable_object_group::reset_xz_rotation`): the tilt both ways goes, and the heading stays. One
 	 * undo step; nothing happens when every selected model is already upright.
@@ -6281,6 +6454,7 @@ export class Engine {
 	async checkMap(): Promise<{ findings: Finding[]; unchecked: number }> {
 		let knownTexture: ((p: string) => boolean) | null = null
 		let knownArea: ((id: number) => boolean) | null = null
+		let areaTable: Map<number, { name: string; parent: number }> | null = null
 		// Only the desktop app reads the client (`window.go` is its bindings).
 		if ('go' in window) {
 			const [tex, areas] = await Promise.all([listAssets('tileset').catch(() => [] as string[]), loadAreas()])
@@ -6289,7 +6463,8 @@ export class Engine {
 				knownTexture = (p) => set.has(p.toLowerCase())
 			}
 			if (areas.length) {
-				const ids = new Set(areas.map((a) => a.id))
+				const ids = new Map(areas.map((a) => [a.id, { name: a.name, parent: a.parent }]))
+				areaTable = ids
 				knownArea = (id) => ids.has(id)
 			}
 		}
@@ -6297,6 +6472,11 @@ export class Engine {
 		const region = editor.regionBlock && editor.regionMap ? { map: editor.regionMap, ...editor.regionBlock } : null
 		let edges: EdgeSegment[] | null = null
 		if ('go' in window && region) edges = await RegionEdges(region.map, region.x, region.y, region.size).catch(() => null)
+		// The map's ID and frame for its flight stops and portals (#953): none for a map the client doesn't have.
+		const m = this.doc.meta
+		const mapId = 'go' in window && (m.vmangos || m.region) ? await this.maps.resolve(this.doc).catch(() => null) : null
+		const tiles = this.serverTiles(this.doc)
+		const server = mapId === null ? null : { mapId, tileX: tiles.x, tileY: tiles.y }
 		const r = await runMapChecks({
 			terrain: this.terrain,
 			objects: this.objects,
@@ -6304,11 +6484,15 @@ export class Engine {
 			liquids: this.doc.liquids,
 			palette: editor.palette,
 			sea: editor.waterEnabled ? editor.waterLevel : null,
-			maxSlope: this.prefs?.climbAngle ?? 50,
+			maxSlope: this.prefs.climbAngle,
 			knownTexture,
 			knownArea,
+			areas: areaTable,
 			edges,
-			spawnIds: 'go' in window && region ? (q) => CheckSpawnIDs(vmangos.SpawnIDQuery.createFrom(q)) : null,
+			spawnIds: 'go' in window && region ? (q) => CheckSpawnIDs(q as vmangos.SpawnIDQuery) : null,
+			worldData: 'go' in window ? (q) => CheckWorldData(q) : "The world data wasn't checked: this page has no world database.",
+			server,
+			from: { x: this.controller.target.x, z: this.controller.target.z },
 			progress: (what) => setStatus(`Checking the map: ${what}…`, 0),
 		})
 		const n = r.findings.length
@@ -6324,8 +6508,8 @@ export class Engine {
 			const ids = tg.ids.filter((id) => this.objects.objects.has(id))
 			editor.tool = 'select'
 			selectObjects(this.objects, ids)
-		} else if (tg.kind === 'spawn') {
-			const s = this.doc.spawnLayer.get(tg.key)
+		} else if (tg.kind === 'spawn' || tg.kind === 'template' || (tg.kind === 'quest' && tg.key)) {
+			const s = this.doc.spawnLayer.get(tg.key!)
 			if (!s) return
 			editor.tool = 'select'
 			selectObjects(this.objects, [])
@@ -6374,12 +6558,6 @@ export class Engine {
 		this.controller.focus(x / sel.length, z / sel.length, 30 + sel.length * 2)
 	}
 
-	/** Share of the painted map each palette entry takes (sampled, 0..1). */
-	layerCoverage(): number[] {
-		const t = this.terrain
-		return paletteCoverage(t.weights, t.chunkSlots, t.splatRes, t.paintChunksPerSide, editor.palette.length)
-	}
-
 	/**
 	 * Tracks the paint chunk under the cursor for the Layers panel and tints it. `editor.hoverChunk` only
 	 * changes when the cursor crosses into another chunk, so this writes no reactive state per frame.
@@ -6399,7 +6577,6 @@ export class Engine {
 		else rect.set((c % side) * size, Math.floor(c / side) * size, ((c % side) + 1) * size, (Math.floor(c / side) + 1) * size)
 	}
 
-	/** The Detail info readout for the ground under the cursor (noggit's detail window), or null off the map. */
 	/** The zone of the chunk under the cursor, named with its ID, or '' for none or no ground. */
 	private hoverArea(): string {
 		const hit = this.hit
@@ -6419,6 +6596,7 @@ export class Engine {
 		return t.areaIds[gz * side + gx]
 	}
 
+	/** The Detail info readout for the ground under the cursor (noggit's detail window), or null off the map. */
 	private detailInfo(): DetailInfo | null {
 		const hit = this.hit
 		const t = this.terrain
@@ -6441,7 +6619,7 @@ export class Engine {
 		for (let k = 0; k < SLOTS; k++) {
 			const idx = t.chunkSlots[chunk * SLOTS + k]
 			if (idx === NO_TEXTURE) continue
-			textures.push(this.detailTexture(editor.palette[idx] ?? '', sums[k] / (SPLAT_PER_CELL * SPLAT_PER_CELL * 255), tables))
+			textures.push(this.detailTexture(editor.palette[idx] ?? '', sums[k] / (SPLAT_PER_CELL * SPLAT_PER_CELL * 255), tables, this.chunkEffect(idx, chunk)))
 		}
 		const lc = (cz % CHUNK_CELLS) * CHUNK_CELLS + (cx % CHUNK_CELLS)
 		const liquids = this.doc.liquids
@@ -6470,10 +6648,10 @@ export class Engine {
 		}
 	}
 
-	/** A texture layer of the Detail info readout: its short name, its share (0 to 1) as a percent, and its ground effect. */
-	private detailTexture(path: string, share: number, tables: ReturnType<typeof groundEffectTables>): DetailInfo['textures'][number] {
-		const name = path.startsWith('#') ? path : path.slice(path.lastIndexOf('\\') + 1).replace(/\.blp$/i, '')
-		return { name, weight: Math.round(share * 100), effect: effectFor(path, editor.textureEffects, tables) }
+	/** A texture layer of the Detail info readout: its short name, its share (0 to 1) as a percent, and its ground effect (`effect`, else the texture's). */
+	private detailTexture(path: string, share: number, tables: ReturnType<typeof groundEffectTables>, effect?: number): DetailInfo['textures'][number] {
+		const name = texName(path)
+		return { name, weight: Math.round(share * 100), effect: effect ?? effectFor(path, editor.textureEffects, tables) }
 	}
 
 	private worldCursorAt = new THREE.Vector3()
@@ -6591,18 +6769,8 @@ export class Engine {
 	/** The paint chunks the selected area touches, or none without a selection. */
 	selectedChunks(): number[] {
 		const s = editor.selection
-		if (!s || s.x1 <= s.x0 || s.z1 <= s.z0) return []
-		const side = this.terrain.paintChunksPerSide
-		const cx0 = Math.max(0, Math.floor(s.x0 / CHUNK_CELLS))
-		const cz0 = Math.max(0, Math.floor(s.z0 / CHUNK_CELLS))
-		const cx1 = Math.min(side - 1, Math.floor((s.x1 - 1) / CHUNK_CELLS))
-		const cz1 = Math.min(side - 1, Math.floor((s.z1 - 1) / CHUNK_CELLS))
-		const out: number[] = []
-		const shape = areaShape(this.terrain, this.terrain.size)
-		for (let cz = cz0; cz <= cz1; cz++) {
-			for (let cx = cx0; cx <= cx1; cx++) if (!shape || chunkInShape(shape, this.terrain.size, cx, cz)) out.push(cz * side + cx)
-		}
-		return out
+		if (!s) return []
+		return ops.chunksInArea(this.terrain, s, areaShape(this.terrain, this.terrain.size))
 	}
 
 	/** The textures of `chunks` together, each with how many of the chunks hold it, most first. */
@@ -6612,40 +6780,11 @@ export class Engine {
 		return [...counts].map(([tex, n]) => ({ tex, chunks: n })).sort((a, b) => b.chunks - a.chunks || a.tex - b.tex)
 	}
 
-	/** Edits the splat of each chunk in `chunks` through `edit(c)`, as one undo step named `label`. */
-	private editChunks(label: string, chunks: number[], edit: (c: number) => void) {
-		const cmd = this.chunkStroke(label, chunks, edit)
-		if (cmd) this.history.push(cmd)
-	}
-
-	/** editChunks' step, made and applied but not pushed, for a caller that adds to it. */
-	private chunkStroke(label: string, chunks: number[], edit: (c: number) => void) {
-		const t = this.terrain
-		const side = t.paintChunksPerSide
-		const per = t.splatRes / side
-		const stroke = new TerrainStroke(t, label, { splat: true })
-		for (const c of chunks) {
-			if (c < 0 || c >= side * side) continue
-			const x0 = (c % side) * per
-			const z0 = Math.floor(c / side) * per
-			const rect = { x0, z0, x1: x0 + per - 1, z1: z0 + per - 1 }
-			stroke.reserveSplat(rect)
-			edit(c)
-			stroke.touchSplat(rect)
-			t.markSplatDirty(rect)
-		}
-		return stroke.finish()
-	}
-
 	/** Replaces palette texture `tex` with `path` in `chunks` only (undoable). */
 	replaceTextureInChunks(chunks: number[], tex: number, path: string) {
-		const t = this.terrain
 		const index = this.useTexture(path)
 		if (index < 0) return
-		this.editChunks(chunks.length === 1 ? 'Replace texture here' : `Replace texture in ${chunks.length} chunks`, chunks, (c) => {
-			const slot = findSlot(t.chunkSlots, c, tex)
-			if (slot >= 0) replaceInChunk(t.paintChunksPerSide, t.splatRes, t.chunkSlots, t.weights, c, slot, index)
-		})
+		ops.replaceTextureInChunks(this.terrain, this.history, chunks, tex, index)
 	}
 
 	/**
@@ -6655,21 +6794,13 @@ export class Engine {
 	 */
 	removeEmptyLayers() {
 		if (this.refuseInWorld()) return
-		const t = this.terrain
-		const side = t.paintChunksPerSide
-		const scope = editor.selection ? this.selectedChunks() : Array.from({ length: side * side }, (_, c) => c)
-		const chunks = scope.filter((c) => hasEmptySlot(side, t.splatRes, t.chunkSlots, t.weights, c))
-		if (!chunks.length) {
+		const scope = editor.selection ? this.selectedChunks() : ops.allChunks(this.terrain)
+		const { chunks, layers } = ops.removeEmptyLayers(this.terrain, this.history, scope)
+		if (!chunks) {
 			setStatus(`No empty texture layers ${editor.selection ? 'in the selected area' : 'on the map'}.`, 3000)
 			return
 		}
-		let layers = 0
-		this.editChunks(`Remove empty layers in ${chunks.length} chunk${chunks.length === 1 ? '' : 's'}`, chunks, (c) => {
-			for (let k = 0; k < SLOTS; k++) if (t.chunkSlots[c * SLOTS + k] !== NO_TEXTURE) layers++
-			compactChunk(side, t.splatRes, t.chunkSlots, t.weights, c)
-			for (let k = 0; k < SLOTS; k++) if (t.chunkSlots[c * SLOTS + k] !== NO_TEXTURE) layers--
-		})
-		setStatus(`Removed ${layers} empty texture layer${layers === 1 ? '' : 's'} in ${chunks.length} chunk${chunks.length === 1 ? '' : 's'}.`, 4000)
+		setStatus(`Removed ${layers} empty texture layer${layers === 1 ? '' : 's'} in ${chunks} chunk${chunks === 1 ? '' : 's'}.`, 4000)
 	}
 
 	/**
@@ -6685,7 +6816,7 @@ export class Engine {
 		}
 		const side = t.paintChunksPerSide
 		const where = editor.selection ? ' in the selected area' : ''
-		const scope = editor.selection ? this.selectedChunks() : Array.from({ length: side * side }, (_, c) => c)
+		const scope = editor.selection ? this.selectedChunks() : ops.allChunks(t)
 		const plan = planRestore(t, editor.palette, base, base.palette, scope, side, t.splatRes)
 		if ('full' in plan) return `This map's texture palette has no room for ${plan.full.length} of the client's textures${where} (${MAX_PALETTE} at most).`
 		if (!plan.changed.length) return `The paint${where} is the client's already.`
@@ -6693,7 +6824,7 @@ export class Engine {
 		const before = [...editor.palette]
 		const after = plan.palette
 		editor.palette = [...after]
-		const cmd = this.chunkStroke('', plan.changed, (c) => restoreChunk(t, base, plan.remap, c, side, t.splatRes))
+		const cmd = ops.chunkStroke(t, '', plan.changed, (c) => restoreChunk(t, base, plan.remap, c, side, t.splatRes))
 		if (cmd) {
 			this.history.push({
 				label: `Restore the client's paint in ${n} chunk${n === 1 ? '' : 's'}`,
@@ -6716,14 +6847,7 @@ export class Engine {
 	 * one undo step (terrain/alphamap.ts). Returns how many chunks refused it for want of a free slot.
 	 */
 	importAlphamap(tex: number, values: Float32Array): number {
-		const t = this.terrain
-		const side = t.paintChunksPerSide
-		let refused = 0
-		const all = Array.from({ length: side * side }, (_, c) => c)
-		this.editChunks(`Import alphamap of ${editor.palette[tex] ?? 'a texture'}`, all, (c) => {
-			if (layAlphamapChunk(t, c, tex, values)) refused++
-		})
-		return refused
+		return ops.importAlphamap(this.terrain, this.history, tex, values, `Import alphamap of ${editor.palette[tex] ?? 'a texture'}`)
 	}
 
 	/** Palette texture `tex`'s weight at every splat texel, 0 to 1 (for the alphamap export). */
@@ -6733,19 +6857,12 @@ export class Engine {
 
 	/** Removes palette texture `tex` from `chunks`: its layer there is empty afterwards (undoable). */
 	deleteTextureInChunks(chunks: number[], tex: number) {
-		const t = this.terrain
-		this.editChunks(chunks.length === 1 ? 'Delete texture here' : `Delete texture in ${chunks.length} chunks`, chunks, (c) => {
-			const slot = findSlot(t.chunkSlots, c, tex)
-			if (slot >= 0) removeSlot(t.paintChunksPerSide, t.splatRes, t.chunkSlots, t.weights, c, slot)
-		})
+		ops.deleteTextureInChunks(this.terrain, this.history, chunks, tex)
 	}
 
 	/** Empties every layer of `chunks`, so they have no textures at all (undoable). */
 	clearChunks(chunks: number[]) {
-		const t = this.terrain
-		this.editChunks(chunks.length === 1 ? 'Delete all textures here' : `Delete all textures in ${chunks.length} chunks`, chunks, (c) => {
-			for (let k = SLOTS - 1; k >= 0; k--) removeSlot(t.paintChunksPerSide, t.splatRes, t.chunkSlots, t.weights, c, k)
-		})
+		ops.clearChunks(this.terrain, this.history, chunks)
 	}
 
 	/** The textures chunk c uses, with their shares (see chunkTextures). */
@@ -6782,95 +6899,18 @@ export class Engine {
 
 	/** Replaces palette texture `from` with `to` across the whole map (undoable). */
 	swapTexture(from: number, to: number) {
-		const t = this.terrain
-		const stroke = new TerrainStroke(t, 'Replace texture', { splat: true })
-		stroke.reserveSplat({ x0: 0, z0: 0, x1: t.splatRes - 1, z1: t.splatRes - 1 })
-		replacePalette(t.paintChunksPerSide, t.splatRes, t.chunkSlots, t.weights, from, to)
-		stroke.touchSplat({ x0: 0, z0: 0, x1: t.splatRes - 1, z1: t.splatRes - 1 })
-		t.markSplatDirty()
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
+		ops.swapTexture(this.terrain, this.history, from, to)
 		setStatus(`Replaced the texture everywhere on the map.`)
 	}
 
 	/** Makes the whole map one texture, `to` (undoable). */
 	fillTextures(to: number) {
-		const t = this.terrain
-		const stroke = new TerrainStroke(t, 'Fill map with texture', { splat: true })
-		stroke.reserveSplat({ x0: 0, z0: 0, x1: t.splatRes - 1, z1: t.splatRes - 1 })
-		clearPalette(t.paintChunksPerSide, t.splatRes, t.chunkSlots, t.weights, to)
-		stroke.touchSplat({ x0: 0, z0: 0, x1: t.splatRes - 1, z1: t.splatRes - 1 })
-		t.markSplatDirty()
-		const cmd = stroke.finish()
-		if (cmd) this.history.push(cmd)
+		ops.fillTextures(this.terrain, this.history, to)
 		setStatus(`The whole map is now one texture.`)
 	}
 
 	regenerateAutoPaint() {
 		if (this.refuseInWorld()) return
-		const t = this.terrain
-		const before = { w: t.weights.slice(), s: t.chunkSlots.slice() }
-		t.autoPaint(editor.waterLevel, editor.waterEnabled)
-		const after = { w: t.weights.slice(), s: t.chunkSlots.slice() }
-		const apply = (s: typeof before) => {
-			t.weights.set(s.w)
-			t.chunkSlots.set(s.s)
-			t.markSplatDirty()
-		}
-		this.history.push({ label: 'Auto paint', undo: () => apply(before), redo: () => apply(after) })
+		ops.regenerateAutoPaint(this.terrain, this.history, editor.waterLevel, editor.waterEnabled)
 	}
-}
-
-/** Sets (`value` 1) or clears the holes of every 2x2 block of `r` (inclusive) that has a cell of `shape`. Returns the cells changed. */
-function fillShapeHoles(holes: Uint8Array, size: number, shape: Uint8Array, r: { x0: number; z0: number; x1: number; z1: number }, value: 0 | 1): number {
-	let n = 0
-	for (let bz = r.z0; bz <= r.z1; bz += 2) {
-		for (let bx = r.x0; bx <= r.x1; bx += 2) {
-			let any = false
-			for (let z = bz; z < Math.min(size, bz + 2) && !any; z++) for (let x = bx; x < Math.min(size, bx + 2); x++) if (shape[z * size + x] === INSIDE) any = true
-			if (!any) continue
-			for (let z = bz; z < Math.min(size, bz + 2); z++) {
-				for (let x = bx; x < Math.min(size, bx + 2); x++) {
-					if (holes[z * size + x] === value) continue
-					holes[z * size + x] = value
-					n++
-				}
-			}
-		}
-	}
-	return n
-}
-
-/** Whether paint chunk (cx, cz) has a cell of `shape`. */
-function chunkInShape(shape: Uint8Array, size: number, cx: number, cz: number): boolean {
-	for (let z = cz * CHUNK_CELLS; z < Math.min(size, (cz + 1) * CHUNK_CELLS); z++) {
-		for (let x = cx * CHUNK_CELLS; x < Math.min(size, (cx + 1) * CHUNK_CELLS); x++) if (shape[z * size + x]) return true
-	}
-	return false
-}
-
-/** A copy of the shadow texels of the inclusive rect `r`, row by row. */
-function shadowTexels(data: Uint8Array, side: number, r: { x0: number; z0: number; x1: number; z1: number }): Uint8Array {
-	const w = r.x1 - r.x0 + 1
-	const out = new Uint8Array(w * (r.z1 - r.z0 + 1))
-	for (let z = r.z0; z <= r.z1; z++) out.set(data.subarray(z * side + r.x0, z * side + r.x1 + 1), (z - r.z0) * w)
-	return out
-}
-
-/**
- * Puts back, from `kept` (shadowTexels' copy of `r`), every texel of `r` outside the cells of `shape`
- * (`perCell` texels a cell side). Returns how many texels inside the shape differ from `kept`.
- */
-function restoreOutsideShape(data: Uint8Array, side: number, r: { x0: number; z0: number; x1: number; z1: number }, kept: Uint8Array, shape: Uint8Array, size: number, perCell: number): number {
-	const w = r.x1 - r.x0 + 1
-	let changed = 0
-	for (let z = r.z0; z <= r.z1; z++) {
-		for (let x = r.x0; x <= r.x1; x++) {
-			const before = kept[(z - r.z0) * w + (x - r.x0)]
-			const i = z * side + x
-			if (!shape[Math.floor(z / perCell) * size + Math.floor(x / perCell)]) data[i] = before
-			else if (data[i] !== before) changed++
-		}
-	}
-	return changed
 }

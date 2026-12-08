@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { createSearch } from '../lib/ui/search.svelte'
 	import { idMenu, idOf } from '../lib/ui/copyId'
-	import { ReadVendor, SaveVendor, SearchItems } from '../../wailsjs/go/main/App'
-	import { vmangos } from '../../wailsjs/go/models'
+	import { ReadVendor, SaveVendor, SearchItems } from '../lib/wails/App'
+	import { vmangos } from '../lib/wails/models'
 	import { setStatus } from '../lib/state/editor.svelte'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
 	import { RowList, moveRow, removeRow } from '../lib/ui/rowList.svelte'
 	import { QUALITY_VARS } from '../lib/wow/itemTooltip'
 	import ItemIcon from './ItemIcon.svelte'
@@ -51,7 +53,7 @@
 			if (result.refused) throw new Error(result.refused.message)
 			if (result.live && !(await rows.load())) throw new Error('Shop saved, but reading it back failed. Reload before editing again.')
 			const skipped = result.skipped?.length ? ` Not written: ${result.skipped.join('; ')}.` : ''
-			setStatus(`Saved the shop of creature ${entry} (${items.length} ${items.length === 1 ? 'item' : 'items'}). ${result.live ? 'Live now.' : 'Restart the world server to see it in the game.'}${skipped}`, 10000)
+			setStatus(`Saved the shop of creature ${entry} (${items.length} ${items.length === 1 ? 'item' : 'items'}). ${result.live ? 'Live now.' : SERVER_RELOADS}${skipped}`, 10000)
 		})
 	}
 
@@ -67,35 +69,17 @@
 
 	// Adding: a search over item_template by name or entry.
 	let query = $state('')
-	let results = $state<vmangos.ItemRef[]>([])
-	let searching = $state(false)
-	let timer = 0
-	$effect(() => {
-		const q = query.trim()
-		clearTimeout(timer)
-		if (!q) {
-			results = []
-			return
-		}
-		timer = window.setTimeout(async () => {
-			searching = true
-			try {
-				const r = await SearchItems(q)
-				if (q === query.trim()) results = r ?? []
-			} catch (err) {
-				rows.error = String(err)
-			} finally {
-				searching = false
-			}
-		}, 250)
-	})
+	const search = createSearch((q: string) => SearchItems(q).then((r) => r ?? []), { empty: [] as vmangos.ItemRef[], onError: (err) => (rows.error = String(err)) })
+	const results = $derived(search.results)
+	const searching = $derived(search.searching)
+	$effect(() => search.set(query.trim() || null))
 
 	function add(r: vmangos.ItemRef) {
 		if (rows.rows.some((i) => i.item === r.entry)) {
 			setStatus(`${r.name} is already in the shop.`, 4000)
 			return
 		}
-		rows.rows = [...rows.rows, vmangos.VendorItem.createFrom({ item: r.entry, name: r.name, quality: r.quality, displayId: r.displayId, maxCount: 0, incrTime: 0, itemFlags: 0, condition: 0 })]
+		rows.rows = [...rows.rows, { item: r.entry, name: r.name, quality: r.quality, displayId: r.displayId, maxCount: 0, incrTime: 0, itemFlags: 0, condition: 0 } as vmangos.VendorItem]
 	}
 </script>
 
@@ -231,13 +215,17 @@
 	.search {
 		width: 100%;
 	}
-	.results,
-	.shared {
+	.results {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		max-height: 260px;
 		overflow-y: auto;
+	}
+	.shared {
+		list-style: none;
+		margin: 0;
+		padding: 0;
 	}
 	.results button {
 		width: 100%;

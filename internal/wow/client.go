@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"Meld/internal/clientbuild"
 	"Meld/internal/mpq"
 )
 
@@ -55,12 +56,14 @@ type Client struct {
 	minimapGen int
 
 	// overlay, when set, reads a file the archives don't have yet ahead of them (SetOverlay).
-	overlay func(path string) ([]byte, bool)
+	overlay func(path string) ([]byte, bool, error)
 }
 
-// SetOverlay has the client read a file through over first, when over has it: the client files
-// waiting for the game to close (an icon added while it ran, #364), which the patch has only later.
-func (c *Client) SetOverlay(over func(path string) ([]byte, bool)) {
+// SetOverlay has the client read a file through over first, when over has it (ok): the client files
+// waiting for the game to close (an icon added while it ran, #364), which the patch has only later,
+// and the ones waiting to leave the patch (#925), which over answers with the client's own copy or an
+// error.
+func (c *Client) SetOverlay(over func(path string) (data []byte, ok bool, err error)) {
 	c.mu.Lock()
 	c.overlay = over
 	c.mu.Unlock()
@@ -142,23 +145,20 @@ func (c *Client) load() error {
 	return nil
 }
 
-// archiveStamps names the archives in data with their sizes and modification times, or "" when the
-// folder can't be read.
+// archiveStamps names the archives mpq.OpenDataDir opens in data (its locale folder's too, for a
+// later client, #1065) with their sizes and modification times, or "" when one can't be read.
 func archiveStamps(data string) string {
-	entries, err := os.ReadDir(data)
-	if err != nil {
-		return ""
-	}
 	var b strings.Builder
-	for _, e := range entries {
-		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".mpq") {
-			continue
-		}
-		info, err := e.Info()
+	for _, p := range mpq.ArchivePaths(data, clientbuild.Detect(data).Build) {
+		info, err := os.Stat(p)
 		if err != nil {
 			return ""
 		}
-		fmt.Fprintf(&b, "%s|%d|%d\n", e.Name(), info.Size(), info.ModTime().UnixNano())
+		name, err := filepath.Rel(data, p)
+		if err != nil {
+			name = p
+		}
+		fmt.Fprintf(&b, "%s|%d|%d\n", name, info.Size(), info.ModTime().UnixNano())
 	}
 	return b.String()
 }
@@ -176,6 +176,12 @@ type Status struct {
 	Error    string `json:"error"`
 	Files    int    `json:"files"`
 	Archives int    `json:"archives"`
+	// Build is the loaded client's build (5875 for 1.12.1, 8606 for 2.4.3, 12340 for 3.3.5a; a build
+	// Meld doesn't know reads as 5875), 0 with no client (#1063). Version is its version ("1.12.1").
+	Build   int    `json:"build"`
+	Version string `json:"version"`
+	// BuildWarning names a build Meld doesn't know, for the status line.
+	BuildWarning string `json:"buildWarning"`
 	// Started is when this process started (Unix ms), so the probe runner can tell that wails dev rebuilt and
 	// restarted the app during a probe (#656).
 	Started int64 `json:"started"`
@@ -190,11 +196,24 @@ func (c *Client) Status() Status {
 	s := Status{Path: c.dir, Loaded: c.set != nil, Files: len(c.files), Started: processStart}
 	if c.set != nil {
 		s.Archives = len(c.set.Archives())
+		b := c.set.Build()
+		s.Build, s.Version, s.BuildWarning = int(b), b.Version(), c.set.BuildInfo().Warning
 	}
 	if c.err != nil {
 		s.Error = c.err.Error()
 	}
 	return s
+}
+
+// Build is the loaded client's build, read from its Wow.exe or archives when it opened (#1063):
+// Vanilla with no client, or one Meld doesn't know.
+func (c *Client) Build() clientbuild.Build {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.set == nil {
+		return clientbuild.Vanilla
+	}
+	return c.set.Build()
 }
 
 // suspendWait is how long a read waits for the archives a Suspend closed to open again.
@@ -218,8 +237,8 @@ func (c *Client) read(path string) ([]byte, error) {
 		c.mu.RUnlock()
 		if set != nil {
 			// The overlay runs outside the lock: it reads the waiting files under their own.
-			if b, ok := over(path); ok {
-				return b, nil
+			if b, ok, err := over(path); ok {
+				return b, err
 			}
 			overlaid = true
 			continue
@@ -551,23 +570,33 @@ func (c *Client) Model(path string, look Look) ([]byte, error) {
 		lp = &look
 	}
 	return c.cached(key, func() ([]byte, error) {
-		var m *Mesh
-		var err error
-		if strings.HasSuffix(strings.ToLower(path), ".wmo") {
-			m, err = c.wmoMesh(path, look.Set)
-		} else {
-			m, err = c.m2Mesh(path, lp)
-			if err == nil {
-				m.Consolidate()
-			} else if errors.Is(err, ErrNothingToDraw) {
-				m, err = c.nothingToDraw(path)
-			}
+		m, err := c.mesh(path, lp)
+		if errors.Is(err, ErrNothingToDraw) {
+			m, err = c.nothingToDraw(path)
 		}
 		if err != nil {
 			return nil, err
 		}
 		return m.Encode(), nil
 	})
+}
+
+// mesh decodes an .m2 or .wmo path, an M2 dressed in look (nil for none), a WMO with doodad set
+// look.Set. An M2 the client draws nothing of returns ErrNothingToDraw.
+func (c *Client) mesh(path string, look *Look) (*Mesh, error) {
+	if strings.HasSuffix(strings.ToLower(path), ".wmo") {
+		set := 0
+		if look != nil {
+			set = look.Set
+		}
+		return c.wmoMesh(path, set)
+	}
+	m, err := c.m2Mesh(path, look)
+	if err != nil {
+		return nil, err
+	}
+	m.Consolidate()
+	return m, nil
 }
 
 // SaveThumb stores a PNG thumbnail for key in the cache dir.

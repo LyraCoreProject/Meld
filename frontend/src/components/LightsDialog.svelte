@@ -1,8 +1,11 @@
 <script lang="ts">
+	import { numOr0 as num } from '../lib/ui/inputs'
 	import { startSaving } from '../lib/state/saving'
 	import Modal from './Modal.svelte'
-	import { MapLights, NewLightIDs, SaveLights } from '../../wailsjs/go/main/App'
-	import { vmangos } from '../../wailsjs/go/models'
+	import { ExportLights, ImportLights, MapLights, NewLightIDs, SaveLights } from '../lib/wails/App'
+	import { forkBorrowed, lightsToExport, mergeLights } from '../lib/io/lightsFile'
+	import { goIntMap } from '../lib/wails/maps'
+	import { vmangos } from '../lib/wails/models'
 	import { prefs, setStatus } from '../lib/state/editor.svelte'
 	import { askConfirm } from '../lib/state/confirm'
 	import { engineRef } from '../lib/state/engineRef'
@@ -14,7 +17,8 @@
 	// its clear-weather params: the colour bands by time of day (the sun's light, the ambient, the sky,
 	// the fog, the water), the fog distance and the water alphas. Save writes the changed lights and params
 	// into the client's light tables (Meld's patch). A form saved with Save, like the zones: the lights are
-	// client tables, not the map.
+	// client tables, not the map. Export writes the lights (all, or the picked one) and their params to a
+	// file, and Import loads one back as unsaved changes (lib/io/lightsFile.ts, #945).
 
 	interface Props {
 		onclose: () => void
@@ -34,6 +38,9 @@
 	let error = $state('')
 	let saving = $state(false)
 	let cam = $state({ x: 0, y: 0, z: 0 })
+	// The next free light and params IDs, read when the map borrows Azeroth's global light, so its first
+	// edit can fork it at once (#946).
+	let nextIds: { light: number; params: number } | null = null
 
 	const BANDS = [
 		'Sun light',
@@ -73,7 +80,8 @@
 			cam = e.cameraInFileFrame()
 			const set = await MapLights(mapId)
 			lights = set.lights ?? []
-			params = set.params ?? {}
+			params = goIntMap(set.params ?? {})
+			if (lights.some((l) => l.borrowed)) nextIds = await NewLightIDs()
 			// The light the camera is in (the nearest one reaching it), else the global light.
 			const inside = lights.filter((l) => !l.global && lightWeight(l, dist(l)) > 0).sort((a, b) => dist(a) - dist(b))[0]
 			picked = (inside ?? lights.find((l) => l.global) ?? lights[0])?.id ?? null
@@ -90,7 +98,28 @@
 		if (!dirtyParams.includes(id)) dirtyParams = [...dirtyParams, id]
 	}
 
+	/**
+	 * Before the first edit of a borrowed global light (Azeroth's, read for a map without one), gives the
+	 * map a copy of its own under new IDs, so Save adds this map's global light instead of rewriting
+	 * Azeroth's light and params (#946). False when the IDs are not known, and the edit must not go on.
+	 */
+	function ownPicked(): boolean {
+		const l = lights.find((x) => x.id === picked)
+		if (!l?.borrowed) return true
+		if (!nextIds) return false
+		const got = forkBorrowed(lights, params, l.id, nextIds)
+		if (!got) return false
+		lights = got.lights
+		params = got.params
+		picked = got.light
+		touchLight(got.light)
+		got.dirtyParams.forEach(touchParams)
+		setStatus("This map borrowed Azeroth's global light: the edit goes to a copy of its own, which Save adds.", 5000)
+		return true
+	}
+
 	function editLight(patch: Partial<Light>) {
+		if (!ownPicked()) return
 		const l = lights.find((x) => x.id === picked)
 		if (!l) return
 		Object.assign(l, patch)
@@ -98,6 +127,7 @@
 	}
 
 	function editParams(fn: (p: Params) => void) {
+		if (!ownPicked()) return
 		const p = light ? params[light.params[0]] : undefined
 		if (!p) return
 		fn(p)
@@ -124,11 +154,40 @@
 			const copy = JSON.parse(JSON.stringify(params[global.params[0]])) as Params
 			copy.id = pid
 			params[pid] = copy
-			lights = [...lights, vmangos.MapLight.createFrom({ id: lid, x: cam.x, y: cam.y, z: cam.z, inner: 30, outer: 90, global: false, params: [pid, 0, 0, 0, 0] })]
+			lights = [...lights, { id: lid, x: cam.x, y: cam.y, z: cam.z, inner: 30, outer: 90, global: false, params: [pid, 0, 0, 0, 0] } as vmangos.MapLight]
 			picked = lid
 			touchLight(lid)
 			touchParams(pid)
 			setStatus("A new light at the camera, starting from the map's global light. Save to write it.", 4000)
+		} catch (err) {
+			error = String(err)
+		}
+	}
+
+	async function exportLights(only?: Light) {
+		error = ''
+		try {
+			const path = await ExportLights(lightsToExport(mapId, only ? [only] : lights, params), only ? `light-${only.id}` : `lights-map-${mapId}`)
+			if (path) setStatus(`Exported ${only ? 'the light' : `${lights.length} lights`} to ${path}.`, 4000)
+		} catch (err) {
+			error = String(err)
+		}
+	}
+
+	async function importLights() {
+		error = ''
+		try {
+			// The binding answers null when the dialog is cancelled.
+			const file = (await ImportLights()) as vmangos.LightsEdit | null
+			if (!file) return
+			const got = mergeLights(mapId, lights, params, file, await NewLightIDs())
+			lights = got.lights
+			params = got.params
+			got.dirtyLights.forEach(touchLight)
+			got.dirtyParams.forEach(touchParams)
+			picked = got.dirtyLights.find((id) => !lights.find((l) => l.id === id)?.global) ?? got.dirtyLights[0] ?? picked
+			const from = file.mapId === mapId ? '' : ` from map ${file.mapId}`
+			setStatus(`Imported ${got.added + got.replaced} lights${from} (${got.added} new, ${got.replaced} replaced). Save to write them.`, 6000)
 		} catch (err) {
 			error = String(err)
 		}
@@ -139,13 +198,11 @@
 		const end = startSaving('Saving the lights')
 		error = ''
 		try {
-			const patch = await SaveLights(
-				vmangos.LightsEdit.createFrom({
-					mapId,
-					lights: lights.filter((l) => dirtyLights.includes(l.id)),
-					params: dirtyParams.map((id) => params[id]).filter(Boolean),
-				}),
-			)
+			const patch = await SaveLights({
+				mapId,
+				lights: lights.filter((l) => dirtyLights.includes(l.id)),
+				params: dirtyParams.map((id) => params[id]).filter(Boolean),
+			} as vmangos.LightsEdit)
 			dirtyLights = []
 			dirtyParams = []
 			engineRef.current?.reloadClientLights()
@@ -171,7 +228,6 @@
 	}
 	const hex = (v: number) => '#' + (v & 0xffffff).toString(16).padStart(6, '0')
 	const fromHex = (s: string) => parseInt(s.slice(1), 16) || 0
-	const num = (e: Event) => Number((e.target as HTMLInputElement).value) || 0
 
 	function setKey(k: number, patch: Partial<vmangos.LightKey>) {
 		editParams((p) => {
@@ -189,7 +245,7 @@
 			if (keys.length >= 16) return
 			const t = keys.length ? Math.min(2879, keys[keys.length - 1].t + 120) : 1440
 			if (keys.some((x) => x.t === t)) return
-			p.colors[band] = [...keys, vmangos.LightKey.createFrom({ t, v: keys[keys.length - 1]?.v ?? 0x808080 })]
+			p.colors[band] = [...keys, { t, v: keys[keys.length - 1]?.v ?? 0x808080 } as vmangos.LightKey]
 		})
 	}
 	function removeKey(k: number) {
@@ -198,7 +254,7 @@
 	/** A float band's value as one number for the whole day (the form sets the band to one key). */
 	const floatOf = (p: Params, i: number) => p.floats[i]?.[0]?.v ?? 0
 	function setFloat(i: number, v: number) {
-		editParams((p) => (p.floats[i] = [vmangos.LightKey.createFrom({ t: 0, v })]))
+		editParams((p) => (p.floats[i] = [{ t: 0, v } as vmangos.LightKey]))
 	}
 </script>
 
@@ -219,6 +275,11 @@
 				{/each}
 			</ul>
 			<button onclick={() => void newLight()} disabled={!lights.length}>New light at the camera</button>
+			<span class="row">
+				<button onclick={() => void exportLights()} disabled={!lights.length} title="Save the map's lights and their colours to a file">Export…</button>
+				<button onclick={() => light && void exportLights(light)} disabled={!light} title="Save the picked light and its colours to a file">Export this</button>
+				<button onclick={() => void importLights()} disabled={!lights.length} title="Load lights from a file as unsaved changes; Save writes them">Import…</button>
+			</span>
 		</div>
 		{#if light}
 			<div class="form">

@@ -1,6 +1,5 @@
-import type { vmangos } from '../../../wailsjs/go/models'
-import { vmangos as models } from '../../../wailsjs/go/models'
-import { SpawnLook } from '../../../wailsjs/go/main/App'
+import type { vmangos } from '../wails/models'
+import { SpawnLook } from '../wails/App'
 import type { Command } from '../state/history'
 import { editor, ui } from '../state/editor.svelte'
 import { cloneSpawn, spawnKey, type SpawnLayer } from './SpawnLayer'
@@ -22,7 +21,9 @@ export type SpawnFields = Partial<
 		| 'movementType'
 		| 'wanderDistance'
 		| 'display'
+		| 'ownDisplay'
 		| 'equipment'
+		| 'ownEquipment'
 		| 'equipItems'
 		| 'standState'
 		| 'emoteState'
@@ -59,17 +60,25 @@ export const STAND_STATES = ['Stand', 'Sit', 'Sit in chair', 'Sleep', 'Sit in lo
 /** Sheath states (SheathState), by value. */
 export const SHEATH_STATES = ['Weapons away', 'Melee weapons out', 'Ranged weapon out']
 
+/** Where `withLook` dresses a creature: the `SpawnLook` binding, or on a guest's session map its rows (`lookFromRows`). */
+export type LookSource = (display: number, equipment: number, stand: number, emote: number, sheath: number) => Promise<vmangos.LookResult> | vmangos.LookResult
+
 /**
  * The fields of `vals` plus what follows from them: when a creature's display, equipment or pose
- * changes, its model, look, animation and scale as the Go side dresses it.
+ * changes, its model, look, animation and scale as the Go side dresses it. A display or equipment
+ * chosen becomes the creature's own (`ownDisplay`, `ownEquipment`), so a copy pasted before the save
+ * keeps it (#985); display 0 is its template's again.
  */
-export async function withLook(s: vmangos.WorldSpawn, vals: SpawnFields): Promise<SpawnFields> {
+export async function withLook(s: vmangos.WorldSpawn, vals: SpawnFields, dress: LookSource = SpawnLook): Promise<SpawnFields> {
 	if (s.kind === 'object' || !LOOK_FIELDS.some((f) => vals[f] !== undefined && vals[f] !== s[f])) return vals
 	const n = { ...s, ...vals }
-	const l = await SpawnLook(n.display, n.equipment, n.standState, n.emoteState, n.sheathState)
+	const l = await dress(n.display, n.equipment, n.standState, n.emoteState, n.sheathState)
 	// The spawn's size is the template's scale times the display's; keep the template's part.
 	const templateScale = s.displayScale > 0 ? s.scale / s.displayScale : s.scale
-	return { ...vals, model: l.model, look: l.look, anim: l.anim, displayScale: l.displayScale, scale: templateScale * (l.displayScale || 1) }
+	const own: SpawnFields = {}
+	if (vals.display !== undefined && vals.display !== s.display) own.ownDisplay = vals.display !== 0
+	if (vals.equipment !== undefined && vals.equipment !== s.equipment) own.ownEquipment = true
+	return { ...vals, ...own, model: l.model, look: l.look, anim: l.anim, displayScale: l.displayScale, scale: templateScale * (l.displayScale || 1) }
 }
 
 /** Writes field values into the spawn with `key`, redraws it and updates the Inspector. */
@@ -154,8 +163,8 @@ export function spawnChange(layer: SpawnLayer, key: string, vals: SpawnFields, l
 	return { label, undo: () => applySpawn(layer, key, before), redo: () => applySpawn(layer, key, vals) }
 }
 
-function addTo(layer: SpawnLayer, s: vmangos.WorldSpawn) {
-	layer.add(s)
+function addTo(layer: SpawnLayer, s: vmangos.WorldSpawn, original?: vmangos.WorldSpawn) {
+	layer.add(s, original)
 	if (!layer.batching) syncSpawnUi(layer, true)
 }
 
@@ -192,7 +201,7 @@ const NO_GROUPS = { leader: 0, followDist: 0, followAngle: 0, groupFlags: 0, poo
  * respawn time and no movement.
  */
 export function newCreatureSpawn(t: vmangos.CreatureTemplate, guid: number, x: number, y: number, z: number, orientation: number, look: vmangos.LookResult): vmangos.WorldSpawn {
-	return models.WorldSpawn.createFrom({
+	return {
 		kind: t.npcFlags ? 'npc' : 'monster',
 		guid,
 		entry: t.entry,
@@ -211,6 +220,8 @@ export function newCreatureSpawn(t: vmangos.CreatureTemplate, guid: number, x: n
 		respawnSecs: 300,
 		respawnMaxSecs: 300,
 		display: t.display,
+		ownDisplay: false,
+		ownEquipment: false,
 		model: look.model,
 		look: look.look,
 		anim: look.anim,
@@ -224,8 +235,12 @@ export function newCreatureSpawn(t: vmangos.CreatureTemplate, guid: number, x: n
 		wanderDistance: 0,
 		waypoints: [],
 		pathFromTemplate: false,
+		// No tilt, equipment or world events, as Go's zero values have them.
+		tilt: [],
+		equipItems: [0, 0, 0],
+		events: [],
 		...NO_GROUPS,
-	})
+	}
 }
 
 /**
@@ -275,7 +290,7 @@ export function objectEntryFields(t: vmangos.ObjectTemplate): SpawnFields {
 
 /** A game object spawn of template `t` at a point, as the Place tool makes it. */
 export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: number, y: number, z: number, orientation: number): vmangos.WorldSpawn {
-	return models.WorldSpawn.createFrom({
+	return {
 		kind: 'object',
 		guid,
 		entry: t.entry,
@@ -294,6 +309,8 @@ export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: numbe
 		respawnSecs: 300,
 		respawnMaxSecs: 300,
 		display: t.display,
+		ownDisplay: false,
+		ownEquipment: false,
 		model: t.model,
 		look: '',
 		anim: 0,
@@ -308,14 +325,34 @@ export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: numbe
 		wanderDistance: 0,
 		waypoints: [],
 		pathFromTemplate: false,
+		// No tilt or world events, as Go's zero values have them.
+		tilt: [],
+		events: [],
 		...NO_GROUPS,
-	})
+	}
 }
 
 /** Adds a spawn now, as one undoable command. */
 export function spawnAdd(layer: SpawnLayer, s: vmangos.WorldSpawn, label: string): Command {
 	addTo(layer, s)
 	return { label, undo: () => removeFrom(layer, s), redo: () => addTo(layer, s) }
+}
+
+/**
+ * Adds several spawns now (an area paste's, #964), as one undoable command that redraws the layer once.
+ * With `placed`, each is saved as an edit of what `placed` gives for it (see `SpawnLayer.add`).
+ */
+export function spawnsAdd(layer: SpawnLayer, list: readonly vmangos.WorldSpawn[], label: string, placed?: (s: vmangos.WorldSpawn) => vmangos.WorldSpawn): Command {
+	const add = () => spawnsBatch(layer, () => list.forEach((s) => addTo(layer, s, placed?.(s))))
+	add()
+	return {
+		label,
+		undo: () =>
+			spawnsBatch(layer, () => {
+				for (let i = list.length - 1; i >= 0; i--) removeFrom(layer, list[i])
+			}),
+		redo: add,
+	}
 }
 
 /**

@@ -1,5 +1,5 @@
 // Run with: bun test tests/navmesh.test.ts
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import {
@@ -22,11 +22,13 @@ import {
 	vmangosSettings,
 	type TileInput,
 } from '../src/lib/world/nav/navBuild.ts'
-import { TileGatherer, adtHeightSpan, cellLift, liquidTypeArea, placeFaces, type NavGround, type PlacedCollision } from '../src/lib/world/nav/navGeometry.ts'
+import { TileGatherer, adtGroundSpan, adtHeightSpan, cellLift, groupStarts, liquidTypeArea, placeFaces, placeGroups, placedBox, placedBoxes, typeIndex, type NavGround, type PlacedCollision } from '../src/lib/world/nav/navGeometry.ts'
 import { NavLiquids } from '../src/lib/world/nav/navLiquids.ts'
-import { HOLE_FIRST } from '../src/lib/terrain/holes.ts'
+import { HOLE_CELL, HOLE_FIRST } from '../src/lib/terrain/holes.ts'
 import { columnSpans, heightfieldSpans } from '../src/lib/world/nav/navFilters.ts'
 import { LIQUID_OCEAN, LIQUID_WATER, LiquidMap, newLayer } from '../src/lib/water/liquids.ts'
+import { NavScene, PlacedModels, groundUpdate, liquidsUpdate, rowsUpdate, sceneCopy, type LocalFaces, type ScenePlacement, type SceneUpdate } from '../src/lib/world/nav/navScene.ts'
+import { heightAt } from '../src/lib/terrain/heightField.ts'
 
 const CELL = 1600 / 3 / 128
 
@@ -124,6 +126,43 @@ test("a region's cell middle sits at the corners' mean plus the client's inner l
 	g.innerLift = null
 	const flatTile = new TileGatherer().gather(g, [], 0, 0, 3 * CELL - 0.01, 3 * CELL - 0.01, groundAt(g))
 	assert.equal(flatTile.maxY, 10)
+})
+
+test('the ground span, a deep chunk asked once a run, is every cell taken one by one, its own and a row of each neighbour (#868)', () => {
+	// Four client tiles of 16 cells, liquid chunks of 8: random heights, holes, lifts and a sculpted corner.
+	const g = flat(32)
+	let seed = 7
+	const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+	for (let i = 0; i < g.heights.length; i++) g.heights[i] = rnd() * 40
+	g.innerBase = g.heights.slice()
+	g.innerLift = new Float32Array(32 * 32)
+	for (let i = 0; i < g.innerLift.length; i++) g.innerLift[i] = rnd() * 6 - 3
+	g.heights[20 * g.verts + 9] += 1
+	for (let i = 0; i < g.holes.length; i++) if (rnd() < 0.1) g.holes[i] = HOLE_CELL
+	// The chunk (1, 2) is deep: cells 8..15, 16..23.
+	const deep = (gx: number, gz: number) => gx >= 8 && gx < 16 && gz >= 16 && gz < 24
+	const adt = 16 * CELL
+	for (const [ax, az] of [
+		[0, 0],
+		[1, 0],
+		[0, 1],
+		[1, 1],
+	]) {
+		let lo = Infinity
+		let hi = -Infinity
+		for (let gz = Math.max(0, az * 16 - 1); gz <= Math.min(31, az * 16 + 16); gz++) {
+			for (let gx = Math.max(0, ax * 16 - 1); gx <= Math.min(31, ax * 16 + 16); gx++) {
+				if (g.holes[gz * 32 + gx] === HOLE_CELL || deep(gx, gz)) continue
+				const i = gz * g.verts + gx
+				const c = [g.heights[i], g.heights[i + 1], g.heights[i + g.verts], g.heights[i + g.verts + 1]]
+				c.push((c[0] + c[1] + c[2] + c[3]) / 4 + cellLift(g, gx, gz))
+				lo = Math.min(lo, ...c)
+				hi = Math.max(hi, ...c)
+			}
+		}
+		assert.deepEqual(adtGroundSpan(g, ax, az, adt, deep, [0, 0]), [lo, hi], `tile ${ax}, ${az}`)
+		assert.deepEqual(adtHeightSpan(g, [], ax, az, adt, deep, [0, 0]), [lo, hi], `tile ${ax}, ${az} with no models`)
+	}
 })
 
 test("a sculpted cell's middle sits at its corners' mean, as the export writes it (#380)", () => {
@@ -478,4 +517,158 @@ test("a worker's job (#508) builds the same tile as the main thread, from copies
 	data.destroy()
 	here.data.destroy()
 	builder.destroy()
+})
+
+test("a worker's copy of the scene (#633) gathers the same triangles as the main thread, after whole and partial updates, placing only the models it meets (#849)", () => {
+	const g = flat(32)
+	g.innerLift = new Float32Array(32 * 32).fill(0.25)
+	g.innerBase = g.heights.slice()
+	for (let z = 0; z <= 32; z++) for (let x = 0; x <= 32; x++) g.heights[z * g.verts + x] = 10 + Math.sin(x * 0.7) * 2 + z * 0.1
+	g.innerBase = g.heights.slice()
+	const map = new LiquidMap(32)
+	const lake = newLayer(LIQUID_WATER, 11)
+	lake.cells.fill(1)
+	map.set(1, [lake])
+	const liquids = new NavLiquids()
+	liquids.reset(map, g, 9.5)
+	// Four model types: a crate, a wall in two groups, a far tower no gathered box meets, first in the
+	// order, so the others' groups are numbered after its own, and a city whose box meets the job's but
+	// whose middle group lies far off (#866), so it is neither sent nor placed.
+	const city = new Float32Array([...box(44, 5, 5, 46, 14, 30), ...box(300, 0, 300, 310, 50, 310), ...box(50, 5, 40, 52, 12, 60)])
+	const types = new Map<string, LocalFaces>([
+		['m2:crate', { tris: box(10, 9, 10, 14, 13, 14), groups: Uint32Array.of(12), liquid: null }],
+		['wmo:wall', { tris: box(40, 5, 5, 42, 16, 60), groups: Uint32Array.of(6, 6), liquid: null }],
+		['wmo:tower', { tris: box(0, 0, 0, 10, 60, 10), groups: Uint32Array.of(4, 4, 4), liquid: null }],
+		['wmo:city', { tris: city, groups: Uint32Array.of(12, 12, 12), liquid: null }],
+	])
+	const placement = (id: number, type: string, m: THREE.Matrix4): ScenePlacement => {
+		const l = types.get(type)!
+		const b = placedBoxes(l.tris, typeIndex(l.tris, l.groups, l.liquid), m.elements, l.liquid)
+		assert.deepEqual(b.box, placedBox(l.tris, m.elements, l.liquid))
+		return { id, type, matrix: new Float64Array(m.elements), groups: l.groups.length, box: b.box, groupBoxes: b.groups }
+	}
+	const placements = new Map<number, ScenePlacement>([
+		[3, placement(3, 'wmo:tower', new THREE.Matrix4().setPosition(400, 0, 400))],
+		[1, placement(1, 'm2:crate', new THREE.Matrix4())],
+		[2, placement(2, 'wmo:wall', new THREE.Matrix4().makeRotationY(0.3).setPosition(5, 0, 3))],
+		[4, placement(4, 'wmo:city', new THREE.Matrix4().makeRotationY(-0.1))],
+	])
+	// The main thread before #849: every model's faces placed.
+	const allPlaced = () => [...placements.values()].map((p) => placeFaces(types.get(p.type)!.tris, p.matrix, types.get(p.type)!.groups))
+	const worldSize = g.size * g.cellSize
+	const at = (x: number, z: number) => (x >= 0 && z >= 0 && x <= worldSize && z <= worldSize ? heightAt(g.heights, g.size, g.cellSize, x, z) : null)
+	const scene = new NavScene()
+	// Each update goes through a copy, as postMessage hands it over, so the scene never shares the main thread's arrays.
+	const send = (u: SceneUpdate[]) => {
+		const c = sceneCopy(u)
+		for (const x of c.updates) scene.apply(x)
+		return c
+	}
+	// The tower's type is never sent: its box misses the job's; nor is the city's far group.
+	const typeUpdate = (type: string, parts?: number[]): SceneUpdate => {
+		const l = types.get(type)!
+		const all = [...l.groups.keys()]
+		const tris = parts ? new Float32Array(parts.flatMap((g) => [...l.tris.subarray(g * 12 * 9, (g + 1) * 12 * 9)])) : l.tris
+		return { kind: 'type', type, groups: l.groups, liquid: l.liquid, parts: Uint32Array.from(parts ?? all), tris }
+	}
+	const sent = send([groundUpdate(g), liquidsUpdate(map, 9.5), typeUpdate('m2:crate'), typeUpdate('wmo:wall'), typeUpdate('wmo:city', [0, 2]), { kind: 'models', list: [...placements.values()] }])
+	assert.ok(sent.transfer.length > 8)
+	const job = { continent: true, tx: 0, tz: 0, x0: 0, z0: 0, x1: 80, z1: 70, floorY: -3, ceilY: 30 }
+	// The main thread's own list places the faces only where the gather needs them too.
+	const mainModels = new PlacedModels((t) => types.get(t) ?? null)
+	const same = (why: string) => {
+		mainModels.clear()
+		for (const p of placements.values()) mainModels.set(p)
+		const here = new TileGatherer().gather(g, allPlaced(), job.x0, job.z0, job.x1, job.z1, at, liquids)
+		const there = scene.gather(job)
+		const mine = new TileGatherer().gather(g, mainModels.forGather(g, job.x0, job.z0, job.x1, job.z1), job.x0, job.z0, job.x1, job.z1, at, liquids)
+		assert.equal(there.floorY, -3)
+		assert.equal(there.ceilY, 30)
+		assert.ok(here.triCount > 0 && here.liquidTriCount! > 0, why)
+		for (const other of [there, mine]) {
+			for (const k of ['vertCount', 'triCount', 'modelFrom', 'minY', 'maxY', 'liquidVertCount', 'liquidTriCount'] as const) assert.equal(other[k], here[k], `${why}: ${k}`)
+			assert.deepEqual(other.pos.subarray(0, other.vertCount * 3), here.pos.subarray(0, here.vertCount * 3), why)
+			assert.deepEqual(other.idx.subarray(0, other.triCount * 3), here.idx.subarray(0, here.triCount * 3), why)
+			assert.deepEqual(other.liquidPos!.subarray(0, other.liquidVertCount! * 3), here.liquidPos!.subarray(0, here.liquidVertCount! * 3), why)
+			assert.deepEqual(other.liquidAreas!.subarray(0, other.liquidTriCount!), here.liquidAreas!.subarray(0, here.liquidTriCount!), why)
+		}
+		// The height span from the boxes alone is the one from the placed faces.
+		assert.deepEqual(adtHeightSpan(g, mainModels.boxes(), 0, 0, 16 * CELL, null, [0, 0]), adtHeightSpan(g, allPlaced(), 0, 0, 16 * CELL, null, [0, 0]), why)
+	}
+	same('the whole scene')
+
+	// A sculpt and a hole: only their rows go, and the chunks under them are forgotten on both sides.
+	for (let z = 4; z <= 6; z++) for (let x = 3; x <= 9; x++) g.heights[z * g.verts + x] -= 3
+	g.holes[5 * 32 + 20] = 1
+	liquids.forget(2, 3, 21, 6)
+	send([rowsUpdate(g, 4, 6), { kind: 'forget', gx0: 2, gz0: 3, gx1: 21, gz1: 6 }])
+	same('after the sculpt and the hole')
+
+	// A model moved (keeping its place in the order) and one dropped.
+	placements.set(1, placement(1, 'm2:crate', new THREE.Matrix4().setPosition(6, 0, 4)))
+	send([{ kind: 'place', placement: placements.get(1)! }])
+	same('after the crate moved')
+	placements.delete(2)
+	send([{ kind: 'drop', id: 2 }])
+	same('after the wall went')
+
+	// A gather that meets a model whose type the worker lacks throws, so the workers give way to the main
+	// thread; so does one that meets a group it was not sent, until it is.
+	assert.throws(() => scene.gather({ ...job, x0: 390, z0: 390, x1: 420, z1: 420 }), /no collision faces for wmo:tower/)
+	const far = { ...job, x0: 250, z0: 250, x1: 330, z1: 330 }
+	assert.throws(() => scene.gather(far), /no collision faces for wmo:city/)
+	send([typeUpdate('wmo:city', [1])])
+	const farHere = new TileGatherer().gather(g, allPlaced(), far.x0, far.z0, far.x1, far.z1, at, liquids)
+	const farThere = scene.gather(far)
+	assert.ok(farHere.triCount > 0)
+	assert.equal(farThere.triCount, farHere.triCount)
+	assert.deepEqual(farThere.pos.subarray(0, farThere.vertCount * 3), farHere.pos.subarray(0, farHere.vertCount * 3))
+	// The near job again, with the city's far group now placed beside the others.
+	same('after the far group came')
+})
+
+test("a placement's box from its groups' (#866) is placedBox's to the bit, turned, mirrored and with liquids, and each group's box holds its faces", () => {
+	const local = new Float32Array([...box(-3, 0, -2, 5, 7, 4), ...box(20, -4, 1, 21, 30, 2), ...box(0.5, 1, 0.5, 1, 2, 1), ...box(-40, 3, 9, -39, 4, 60)])
+	const groups = Uint32Array.of(12, 12, 0, 12, 12)
+	const liquid = { verts: new Float32Array([0, 2, 0, 4, 2, 0, 0, 2, 3, 9, -30, 9]), idx: new Uint32Array([0, 2, 1]), types: new Uint32Array([1]) }
+	const index = typeIndex(local, groups, liquid)
+	const starts = groupStarts(groups)
+	const matrices = [
+		new THREE.Matrix4(),
+		new THREE.Matrix4().makeRotationY(2.2).setPosition(-8123.4, 12.5, 4410.75),
+		new THREE.Matrix4().compose(new THREE.Vector3(123.4, 56.7, 890.1), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 1.1, -0.4)), new THREE.Vector3(1.3, 1.3, -1.3)),
+	]
+	for (const m of matrices) {
+		for (const l of [liquid, null]) {
+			const b = placedBoxes(local, index, m.elements, l)
+			assert.deepEqual(b.box, placedBox(local, m.elements, l))
+			const faces = placeFaces(local, m.elements, groups, l)
+			for (let g = 0; g < groups.length; g++) {
+				for (let k = starts[g] * 9; k < starts[g + 1] * 9; k += 3) {
+					for (let a = 0; a < 3; a++) assert.ok(faces.tris[k + a] >= b.groups[g * 6 + a] && faces.tris[k + a] <= b.groups[g * 6 + 3 + a], `group ${g}`)
+				}
+			}
+			// Placing the groups bit by bit, a mirror wound back, gives placeFaces's own.
+			const want = new Uint8Array(groups.length)
+			want[1] = 1
+			let some = placeGroups(local, groups, m.elements, want, b.box, l, null)
+			want.fill(1)
+			some = placeGroups(local, groups, m.elements, want, b.box, l, some)
+			assert.deepEqual(some.tris, faces.tris)
+			assert.deepEqual(some.groups, groups)
+			assert.deepEqual(some.liquid, faces.liquid)
+		}
+	}
+})
+
+test("a placement's box (#849) is the one its placed faces get, liquids and a mirror too", () => {
+	const local = box(-3, 0, -2, 5, 7, 4)
+	const liquid = { verts: new Float32Array([0, 2, 0, 4, 2, 0, 0, 2, 3, 9, -30, 9]), idx: new Uint32Array([0, 2, 1]), types: new Uint32Array([1]) }
+	const m = new THREE.Matrix4().compose(new THREE.Vector3(123.4, 56.7, 890.1), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 1.1, -0.4)), new THREE.Vector3(1.3, 1.3, -1.3))
+	const faces = placeFaces(local, m.elements, undefined, liquid)
+	const b = placedBox(local, m.elements, liquid)
+	assert.deepEqual(b.min, faces.min)
+	assert.deepEqual(b.max, faces.max)
+	assert.deepEqual(b.origin, faces.origin)
+	assert.deepEqual(placedBox(local, m.elements).max, placeFaces(local, m.elements).max)
 })

@@ -55,6 +55,8 @@ const DATA_NAMES: Record<number, string[]> = {
 		'Close text',
 		'?Needs line of sight',
 		'?Usable mounted',
+		'?Floating tooltip',
+		'Gossip menu',
 	],
 	11: ['Pause ms', '?Starts open', 'Closes again after ms'],
 	12: ['Lock', 'Radius', 'Least damage', 'Most damage', 'Damage school', 'Closes again after ms', 'Open text', 'Close text'],
@@ -122,6 +124,12 @@ const DATA_HINTS: Record<string, string> = {
 	'Quest list': 'No world database table holds quest lists: a bare number',
 }
 
+/** The data column holding the first page a type reads (page_text, #139): data0 of a text object, data7 of a goober; null for the others. */
+export function pageColumn(type: number): string | null {
+	const i = (DATA_NAMES[type] ?? []).indexOf('Page')
+	return i < 0 ? null : `data${i}`
+}
+
 /** The editor's field for data column `i` of a type, named `name` in DATA_NAMES. */
 export function dataField(name: string, i: number): CreatureField {
 	const label = name.replace(/^\?/, '')
@@ -171,4 +179,17 @@ export function objectFieldGroups(type: number, model = ''): CreatureFieldGroup[
 			],
 		},
 	]
+}
+
+/** Every object type's data columns that name a thing, with the editor's label and picker kind: File › Check Map's World data check (#951) reads these. */
+export function objectDataRefs(): Array<{ type: number; col: string; label: string; ref: RefKind }> {
+	const out: Array<{ type: number; col: string; label: string; ref: RefKind }> = []
+	for (const [type, names] of Object.entries(DATA_NAMES)) {
+		names.forEach((name, i) => {
+			if (!name) return
+			const f = dataField(name, i)
+			if (f.ref) out.push({ type: Number(type), col: f.col, label: f.label, ref: f.ref })
+		})
+	}
+	return out
 }
