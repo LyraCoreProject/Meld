@@ -4,10 +4,10 @@ import type { MapDocument } from './MapDocument'
 import type { CameraController } from './CameraController'
 import { DocOverlay } from './docOverlay'
 import { TaxiLayer, type TaxiHooks, type TaxiPick, type TaxiRouteShape, type TaxiStopShape } from '../world/TaxiLayer'
-import { airPoint, flightAt, segmentLengths, type Vec3 } from '../world/taxiRoute'
+import { airPoint, flightAt, longestRun, segmentLengths, type Vec3 } from '../world/taxiRoute'
 import { serverSpot } from '../io/portCoords'
-import type { vmangos } from '../../../wailsjs/go/models'
-import { TaxiNetwork } from '../../../wailsjs/go/main/App'
+import type { vmangos } from '../wails/models'
+import { TaxiNetwork } from '../wails/App'
 
 /** The camera's view and hour, as Engine.sceneView gives it. */
 export interface CameraView {
@@ -42,13 +42,13 @@ export interface TaxiHost {
 const NO_PICK: TaxiPick = { stop: null, route: null, point: -1 }
 
 /**
- * The flight paths over the map (#180), out of Engine (#556): View › Flight paths' read of the open
+ * The flight paths over the map (#180), out of Engine (#556): Show › Flight paths' read of the open
  * map's stops and routes, and the Flight Paths window's editing in the viewport (a press on a stop or
  * a route point, its drag, a drawn point) and a route's fly-along preview. Engine forwards the public
  * names the window calls.
  */
 export class TaxiEditing {
-	/** The open map's flight stops and routes, drawn with View › Flight paths or while the Flight Paths window edits them. */
+	/** The open map's flight stops and routes, drawn with Show › Flight paths or while the Flight Paths window edits them. */
 	readonly layer = new TaxiLayer()
 	/** The client's stops and routes of the open map, read once per document. */
 	private overlay: DocOverlay<MapDocument, vmangos.TaxiNetwork>
@@ -78,10 +78,9 @@ export class TaxiEditing {
 				return id === null ? null : TaxiNetwork(id)
 			},
 			apply: (doc, n) => {
-				const reg = doc.meta.region
-				this.layer.set(n?.nodes ?? [], n?.routes ?? [], reg?.x ?? 0, reg?.y ?? 0, NO_PICK, this.ground)
+				this.layer.set(n?.nodes ?? [], n?.routes ?? [], doc.meta.region, NO_PICK, this.ground, host.openMapId())
 			},
-			failed: (err) => setStatus(`View › Flight paths: the map's flight paths could not be read: ${err instanceof Error ? err.message : err}`, 8000),
+			failed: (err) => setStatus(`Show › Flight paths: the map's flight paths could not be read: ${err instanceof Error ? err.message : err}`, 8000),
 		})
 	}
 
@@ -99,11 +98,10 @@ export class TaxiEditing {
 	show(stops: TaxiStopShape[], routes: TaxiRouteShape[], pick: TaxiPick, hooks: TaxiHooks) {
 		this.hooks = hooks
 		this.overlay.edited = true
-		const r = this.host.doc.meta.region
-		this.layer.set(stops, routes, r?.x ?? 0, r?.y ?? 0, pick, this.ground)
+		this.layer.set(stops, routes, this.host.doc.meta.region, pick, this.ground, this.host.openMapId())
 	}
 
-	/** The Flight Paths window closed: View › Flight paths reads the map's stops again (they may have been saved). */
+	/** The Flight Paths window closed: Show › Flight paths reads the map's stops again (they may have been saved). */
 	endEdit() {
 		this.hooks = null
 		this.drag = null
@@ -112,7 +110,7 @@ export class TaxiEditing {
 		this.stopFlight()
 	}
 
-	/** Shows the stops and routes while asked for (`shown`, View › Flight paths) or edited, reading the open map's once per document. */
+	/** Shows the stops and routes while asked for (`shown`, Show › Flight paths) or edited, reading the open map's once per document. */
 	update(shown: boolean, topDown: boolean) {
 		const on = this.hooks !== null || shown
 		this.layer.group.visible = on && !topDown
@@ -168,7 +166,7 @@ export class TaxiEditing {
 			}
 		}
 		if (!route || !hooks.drawing() || !route.points.length) return false
-		const after = L.pick.point >= 0 && L.pick.point < route.points.length ? L.pick.point : route.points.length - 1
+		const after = L.pick.point >= 0 && L.pick.point < route.points.length ? L.pick.point : (L.marked.at(-1) ?? route.points.length - 1)
 		const height = L.editor(route.points[after]).y
 		const ground = h.surfaceHit()?.point ?? null
 		h.raycaster.setFromCamera(h.ndc, h.camera)
@@ -242,10 +240,14 @@ export class TaxiEditing {
 		if (p) this.hooks.moved('point', d.route, d.index, { x: p.x, y: p.y, z: p.z })
 	}
 
-	/** Flies the camera along a route's points (server coordinates) at a flight's speed, then puts the view back; Esc or stopFlight ends it early. */
-	fly(points: readonly Vec3[]) {
+	/**
+	 * Flies the camera along a route's points (server coordinates) at a flight's speed, then puts the
+	 * view back; Esc or stopFlight ends it early. Only the longest run of points on the open map is
+	 * flown (#980): a boat's path crosses to another map.
+	 */
+	fly(points: readonly (Vec3 & { mapId?: number })[]) {
 		const h = this.host
-		const pts = points.map((p) => this.layer.editor(p))
+		const pts = longestRun(points, h.openMapId()).map((p) => this.layer.editor(p))
 		if (pts.length < 2) return
 		this.stopFlight()
 		const follow = h.controller.followGround

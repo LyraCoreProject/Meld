@@ -27,9 +27,11 @@ type ItemTables struct {
 var itemTables = struct {
 	sync.Mutex
 	by map[string]*ItemTables
-	// props are ItemRandomProperties.dbc's suffixes by ID ("of the Bear"), per data folder.
-	props map[string]map[int]string
-}{by: map[string]*ItemTables{}, props: map[string]map[int]string{}}
+	// props are ItemRandomProperties.dbc's suffixes by ID ("of the Bear"), per data folder, and
+	// propEnch each one's three enchantments.
+	props    map[string]map[int]string
+	propEnch map[string]map[int][3]int
+}{by: map[string]*ItemTables{}, props: map[string]map[int]string{}, propEnch: map[string]map[int][3]int{}}
 
 // namedList joins up to three names and says how many more there are: "A, B, C and 4 more".
 func namedList(names []string) string {
@@ -39,19 +41,14 @@ func namedList(names []string) string {
 	return strings.Join(names[:3], ", ") + " and " + strconv.Itoa(len(names)-3) + " more"
 }
 
-// Spell.dbc's cooldown category fields: Category, and StartRecoveryCategory (the global cooldown's).
-const (
-	spellFCategory      = 2
-	spellFStartCategory = 157
-)
-
-// spellCategoryNames names each cooldown category in Spell.dbc's field (spellFCategory or
-// spellFStartCategory) by the distinct names of the spells in it, those used most first.
+// spellCategoryNames names each cooldown category in Spell.dbc's field (spellCols' category, or
+// startCategory: the global cooldown's) by the distinct names of the spells in it, those used most first.
 func spellCategoryNames(t *dbcTable, field int) []NamedID {
+	sc := spellColsOf(t)
 	byCat := map[int]map[string]int{}
 	for r := 0; r < t.records; r++ {
 		c := int(t.u32(r, field))
-		name := strings.TrimSpace(t.str(r, spellFName))
+		name := strings.TrimSpace(t.str(r, sc.name))
 		if c == 0 || name == "" {
 			continue
 		}
@@ -78,19 +75,37 @@ func spellCategoryNames(t *dbcTable, field int) []NamedID {
 	return out
 }
 
-// randomPropertyNames reads ItemRandomProperties.dbc (1.12: ID, internal name, 3 enchantments, 2
-// unused, the suffix in 8 locales), naming a row by its suffix or else its internal name.
+// randomPropertyNames reads ItemRandomProperties.dbc (dbcRandomProps), naming a row by its suffix
+// or else its internal name.
 func randomPropertyNames(t *dbcTable) map[int]string {
+	suffix, internal := t.col("Suffix"), t.col("Name")
 	out := make(map[int]string, t.records)
 	for r := 0; r < t.records; r++ {
 		name := ""
-		if t.fields > 7 {
-			name = t.str(r, 7)
+		if t.fields > suffix {
+			name = t.str(r, suffix)
 		}
-		if name == "" && t.fields > 1 {
-			name = t.str(r, 1)
+		if name == "" && t.fields > internal {
+			name = t.str(r, internal)
 		}
 		out[int(t.u32(r, 0))] = name
+	}
+	return out
+}
+
+// randomPropertyEnchants reads ItemRandomProperties.dbc's three enchantments (SpellItemEnchantment
+// IDs) by ID: what Item::SetItemRandomProperties puts in an item's random property slots.
+func randomPropertyEnchants(t *dbcTable) map[int][3]int {
+	first := t.at("Enchant", 0)
+	out := make(map[int][3]int, t.records)
+	for r := 0; r < t.records; r++ {
+		var e [3]int
+		for i := range e {
+			if first+i < t.fields {
+				e[i] = int(t.u32(r, first+i))
+			}
+		}
+		out[int(t.u32(r, 0))] = e
 	}
 	return out
 }
@@ -115,19 +130,20 @@ func loadItemDBCs(dataDir string) error {
 		return err
 	}
 	tables := map[string]*dbcTable{}
-	for _, name := range []string{"ItemSet", "ItemRandomProperties"} {
-		b, err := set.ReadFile(`DBFilesClient\` + name + `.dbc`)
+	for _, s := range []*dbcSchema{dbcItemSet, dbcRandomProps} {
+		b, err := set.ReadFile(s.file())
 		if err == nil {
-			tables[name], err = parseDBC(b)
+			tables[s.name], err = parseTable(b, s)
 		}
 		if err != nil {
 			set.Close()
-			return fmt.Errorf("%s.dbc: %w", name, err)
+			return fmt.Errorf("%s.dbc: %w", s.name, err)
 		}
 	}
 	set.Close()
 	sets := tables["ItemSet"]
-	out := ItemTables{Sets: byIDNamed(sets, func(r int) string { return sets.str(r, itemSetFName) })}
+	setName := sets.col("Name")
+	out := ItemTables{Sets: byIDNamed(sets, func(r int) string { return sets.str(r, setName) })}
 	maps, err := LoadMapEntries(dataDir)
 	if err != nil {
 		return err
@@ -139,7 +155,7 @@ func loadItemDBCs(dataDir string) error {
 	spellData.Lock()
 	err = loadSpellData(dataDir)
 	if err == nil {
-		out.SpellCategories = spellCategoryNames(spellData.spells, spellFCategory)
+		out.SpellCategories = spellCategoryNames(spellData.spells, spellColsOf(spellData.spells).category)
 	}
 	spellData.Unlock()
 	if err != nil {
@@ -147,6 +163,7 @@ func loadItemDBCs(dataDir string) error {
 	}
 	itemTables.by[dataDir] = &out
 	itemTables.props[dataDir] = randomPropertyNames(tables["ItemRandomProperties"])
+	itemTables.propEnch[dataDir] = randomPropertyEnchants(tables["ItemRandomProperties"])
 	return nil
 }
 
@@ -160,6 +177,18 @@ func randomProperties(dataDir string) (map[int]string, error) {
 		}
 	}
 	return itemTables.props[dataDir], nil
+}
+
+// randomPropertyEnchantments gives ItemRandomProperties.dbc's enchantments for dataDir.
+func randomPropertyEnchantments(dataDir string) (map[int][3]int, error) {
+	itemTables.Lock()
+	defer itemTables.Unlock()
+	if _, ok := itemTables.by[dataDir]; !ok {
+		if err := loadItemDBCs(dataDir); err != nil {
+			return nil, err
+		}
+	}
+	return itemTables.propEnch[dataDir], nil
 }
 
 // enchantmentNames are the distinct names of an item_enchantment_template entry's enchantments

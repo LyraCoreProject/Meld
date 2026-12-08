@@ -6,8 +6,9 @@
 	import { groundEffectTables, loadGroundEffectTables, reloadGroundEffectTables } from '../lib/wow/groundEffectTables'
 	import { areaName } from '../lib/wow/areas'
 	import { effectAt, effectFor, knownEffects, tileKey, type GroundEffectTables, type ScopedEffects, type TextureEffects } from '../lib/world/groundEffects'
-	import { AddGroundEffect } from '../../wailsjs/go/main/App'
+	import { AddGroundEffect } from '../lib/wails/App'
 	import { hasBackend } from '../lib/io/backend'
+	import { texName as textureName } from '../lib/wow/texName'
 	// World › Ground Effects: what the game grows on each of the map's textures (grass tufts, flowers,
 	// pebbles). Each texture shows the effect the client's own tiles give it; the map may choose another,
 	// or none, for the whole map, or (B-151) for the zone or the tile the camera is over, a tile's choice
@@ -26,7 +27,6 @@
 		return groundEffectTables()
 	})
 	const textures = $derived(editor.palette.map((p, i) => ({ i, path: p })).filter((t) => !t.path.startsWith('#')))
-	const textureName = (p: string) => p.slice(p.lastIndexOf('\\') + 1).replace(/\.blp$/i, '')
 
 	// The scope the choices go to: the whole map, or the zone or the tile under the camera now.
 	const at = engineRef.current?.effectScopeAtCamera() ?? { areaId: 0, tx: 0, tz: 0 }
@@ -138,7 +138,7 @@
 		zone or the tile the camera is over.
 	</p>
 	{#if !wow.loaded}
-		<p class="dim">Select your WoW client folder first (Settings menu).</p>
+		<p class="dim">Select your WoW client folder first (Edit › Preferences › Folders).</p>
 	{:else if !tables}
 		<p class="dim">Reading the client's ground effects… the first time for a client reads every tile and takes a minute or two.</p>
 		<button onclick={() => void loadGroundEffectTables().then(() => tablesVersion++)}>Read now</button>
@@ -168,7 +168,7 @@
 				{/each}
 			</div>
 		{/if}
-		<p class="dim">A choice marked in blue is this scope's own and is saved with the map. Tufts show in the editor (View › Ground effects) and in the client after an export.</p>
+		<p class="dim">A choice marked in blue is this scope's own and is saved with the map. Tufts show in the editor (Show › Ground effects) and in the client after an export.</p>
 		{#if hasBackend()}
 			{#if making}
 				<div class="section">New effect</div>
@@ -209,8 +209,6 @@
 		grid-template-columns: minmax(120px, 1fr) 2fr;
 		gap: 4px 10px;
 		align-items: center;
-		max-height: calc(50 * var(--vh));
-		overflow-y: auto;
 	}
 	.name {
 		font-size: 12px;

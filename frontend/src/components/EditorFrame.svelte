@@ -14,8 +14,10 @@
 		ed: EditorFlow
 		/** The dialog's name, for screen readers and the probes. */
 		label: string
-		/** Its place in the stack of full-screen editors (the quest editor opens over the creature editor). */
-		z: number
+		/** Which editor this is: the probes find it through `data-editor`, not the label. */
+		kind: 'creature' | 'object' | 'item' | 'quest' | 'spell' | 'character'
+		/** Its layer among the full-screen editors (app.css's --z-editor tokens; the quest editor opens over the creature editor). */
+		z: 'editor' | 'editor-2' | 'editor-3'
 		/** What the Discard bar says is unsaved, as a sentence. */
 		unsavedText: string
 		/** Something over the editor takes its own Esc (another editor, a right-click menu). */
@@ -29,7 +31,7 @@
 		children: Snippet
 	}
 
-	let { ed, label, z, unsavedText, blocked, back, title, actions, bars, children }: Props = $props()
+	let { ed, kind, label, z, unsavedText, blocked, back, title, actions, bars, children }: Props = $props()
 
 	let root = $state<HTMLElement>()
 
@@ -47,7 +49,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="editor" style:z-index={z} role="dialog" aria-modal="true" aria-label={label} bind:this={root} use:dialogFocus>
+<div class="editor" style:z-index={`var(--z-${z})`} role="dialog" aria-modal="true" aria-label={label} data-editor={kind} bind:this={root} use:dialogFocus>
 	<header>
 		<div class="title">{@render title()}</div>
 		<div class="actions">
@@ -122,6 +124,27 @@
 		flex: 1;
 		min-height: 0;
 		display: flex;
+	}
+	/* A page of field groups (div.groups, #1024): two columns where the page is wide enough, balanced, so a
+	   tab that took two screens in one column fits one under the scroll-bar rule (#933). A heading stays with
+	   its fields and a field, a flag set or a picker is never split between the columns. */
+	.editor :global(.groups) {
+		columns: 2 420px;
+		column-gap: 24px;
+	}
+	.editor :global(.groups > h3) {
+		break-after: avoid;
+	}
+	.editor :global(.groups > h3:first-child) {
+		margin-top: 0;
+	}
+	.editor :global(.groups > .grid) {
+		margin-bottom: 8px;
+	}
+	.editor :global(.groups label),
+	.editor :global(.groups fieldset),
+	.editor :global(.groups .ref) {
+		break-inside: avoid;
 	}
 	/* The tab bars: only the editors' own are nav.tabs. */
 	.editor :global(nav.tabs) {

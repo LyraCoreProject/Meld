@@ -123,7 +123,7 @@ func (c *Client) Ping() error {
 	if err != nil {
 		return err
 	}
-	res.Body.Close()
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("spacetimedb ping: %s", res.Status)
 	}

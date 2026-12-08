@@ -1,13 +1,13 @@
 # CLAUDE.md
 
-Meld: a 3D world/map editor (WoW/WC3-editor style). Desktop app built with Wails v2 (Go) and a
+Meld: a 3D world/map editor (WoW/WC3-editor style). Desktop app built with Wails v3 (Go) and a
 Svelte 5 + TypeScript + Three.js frontend. It must stay **fast** and build on **Windows and Linux**.
 
 ## This fork
 
 This is `LyraCoreProject/Meld`, LyraCore's fork of `Coldensjo/Meld`. Its `lyracore` branch is
-upstream's `main` plus LyraCore's World Editor support (docs/architecture/client.md, LyraCore
-realms), and `lyracore editor` in LyraCore builds the commit LyraCore pins in `.lyracore-editor-rev`.
+upstream's `main` plus LyraCore's World Editor support (LYRACORE.md), and `lyracore editor` in
+LyraCore builds the commit LyraCore pins in `.lyracore-editor-rev`.
 
 - Commit LyraCore work to `lyracore` and push it to this fork, never to `Coldensjo/Meld`.
 - Take upstream's changes by merging `Coldensjo/Meld`'s `main` into `lyracore`.
@@ -31,6 +31,11 @@ realms), and `lyracore editor` in LyraCore builds the commit LyraCore pins in `.
   commit: that silently undoes every later change to them (#640's redo of #618 undid #461's prefs
   effect in `App.svelte`). Then check that `git diff <revert>^..HEAD -- <files>` shows only the
   intended change.
+- While the issue loop runs (it holds `<user cache>/Meld/loop.lock`; `cd frontend && bun probes/loop-lock.mjs`
+  shows it), a session outside the loop stages only its own hunks of a file the loop's worker also
+  changed, never the whole file: `git diff -- <file> > my.patch`, trim the patch to your hunks, then
+  `git apply --cached my.patch`. A whole-file stage commits the worker's uncommitted lines under your
+  message (#706). The same goes for the worker when another session has uncommitted edits in a file.
 - Match the style of existing commit messages: one sentence in the imperative mood that says what
   changed and why, e.g. "Save palette thumbnails through a Go binding instead of a POST, since
   WebKitGTK crashes on request bodies".
@@ -56,7 +61,7 @@ in the git history (`git show b47706b:PROGRESS.md`).
 - **Write issues for the next agent.** It starts cold, so the issue must hold what it needs: what and
   why, then a `**Claude:** notes for the agent working on this.` comment (or a section in the body)
   with the code to read (files and functions), the decisions that apply (`decision` issues, earlier
-  comments), how to verify it (the test entry in `docs/tests/`, listed in docs/TESTS.md; a client test, a spot on the map) and the traps
+  comments), how to verify it (a probe, a client test, a spot on the map) and the traps
   you know of. Give a view to reproduce as a scene line (`window.__sceneText()` or Help > Copy Scene,
   `Meld scene {...}`, loaded with `P.scene(line)`), never as camera numbers copied by hand: the line
   holds the target and the prefs that move the camera (Follow the Ground), which the numbers lose. While working on an issue, comment anything a later session would otherwise have to
@@ -84,7 +89,7 @@ in the git history (`git show b47706b:PROGRESS.md`).
   (`gh issue close <n>`). Partly done: comment what is left and keep it open. Dropped: label it
   `parked` and close it as not planned, with the reason.
 - Pass bodies and comments with `--body-file`, so backticks and backslashes survive the shell.
-- Older items keep their B-number in the title (`B-182 ...`), which the older docs refer to.
+- Older items keep their B-number in the title (`B-182 ...`).
 
 ## Folder layout (this machine)
 
@@ -98,7 +103,7 @@ The tool chain lives in `C:\WoW` (moved there 2026-10-15, from `C:\Servers\Meld`
 - `scripts`: the server scripts (`start-server.bat`, `stop-server.bat`, `apply-sql.bat`,
   `restore-world.bat`, `update-maps.bat`), kept out of the vmangos clone. They find the other folders
   relative to their own (`%~dp0..`), so moving all of `C:\WoW` needs no edits.
-- `benilla`: the Benilla client (docs/BENILLA.md).
+- `benilla`: the Benilla client.
 - `blender`: Blender 5.2 LTS, portable (its settings and add-ons in `blender\portable`).
 - `noggit-red`: the Noggit Red map editor.
 - `backup`: files kept aside by hand (not a backup of the rest).
@@ -115,42 +120,51 @@ Meld's config (`%APPDATA%\Meld\config.json`) holds absolute paths (`wowPath`, `v
 ## Commands
 
 ```bash
-make dev             # wails dev -tags webkit2_41 (hot reload; browser debug at http://localhost:34115)
-make build-linux     # wails build -tags webkit2_41  → build/bin/Meld
-make build-windows   # wails build -platform windows/amd64 → build/bin/Meld.exe
-make test            # go test ./internal/... ./cmd/... (and . when frontend/dist exists) + frontend unit tests (`bun test`)
-make check           # gofmt + go vet (same rule) + golangci-lint (skipped if missing) + bindings-check (wailsjs matches the bound methods) + notices-check + (cd frontend && bun run check)
+make dev             # the desktop window, hot reload (wails3 dev -config build/dev.yml; a Go change rebuilds it)
+make dev-page        # the browser page at http://localhost:34115 the probes drive: the app in Wails' server mode (build/dev-page.yml)
+make build-linux     # go build -tags "production gtk3" → build/bin/Meld
+make build-windows   # the .syso (icon, manifest) + go build -tags production → build/bin/Meld.exe
+make test            # go test ./internal/... ./cmd/... . + frontend unit tests (`bun test`); builds frontend/dist first when missing
+make check           # gofmt + go vet (same rule) + golangci-lint (skipped if missing) + bindings-check (frontend/bindings and lib/wails match the bound methods) + notices-check + (cd frontend && bun run lint && bun run check; lint is ESLint)
 make verify          # check + test + the build for this OS: the gate before a commit
-make bindings        # regenerate frontend/wailsjs (wails generate module)
+make bindings        # regenerate frontend/bindings (wails3 generate bindings) and frontend/src/lib/wails/App.ts, models.ts
 make format          # gofmt -w + Prettier over frontend (frontend/.prettierrc.json); make check fails on unformatted files
-make probe           # every live-app probe (frontend/probes) against the running `make dev`
-cd frontend && bun run probe <name...>   # chosen probes; --list names them (docs/TESTS.md, "Probes")
+make probe           # every live-app probe (frontend/probes) but the benchmarks (bench, perf-*; `make probe-perf`) against the running `make dev-page` (started when it is down)
+cd frontend && bun run probe <name...>   # chosen probes; --list names them
 cd frontend && bun run build   # frontend only
-make docs            # the docs site (VitePress, docs/.vitepress) → docs/.vitepress/dist; `cd frontend && bun run docs:dev` serves it live
 ```
 
-- Linux **requires** `-tags webkit2_41`. This system only has webkit2gtk-4.1.
+- A fresh Linux container (a cloud session, CI) first runs `scripts/setup-linux.sh` (wails3, Chrome,
+  GTK3 and WebKitGTK 4.1, `bun install`). Without the WoW client such a session can
+  verify `make test`, `make check`, `make build-linux` and the probes on flat maps only, and its closing
+  comment must say it did not run the client tests (`make test-full`), the probes that load client
+  assets, the benchmark or the Windows build.
+- Linux builds with `-tags gtk3` (the Makefile's `LINUX_TAGS`): Wails v3 defaults to GTK4 and WebKitGTK 6.0,
+  and the owner's Linux machine has only webkit2gtk-4.1. Wails v3.1 drops gtk3.
 - Bun runs the frontend tooling (install, scripts, tests; Vite, svelte-check and tsc run with `bun --bun`, which
   keeps them off Node). Its lockfile `frontend/bun.lock` is the only one: don't add npm/yarn/pnpm lockfiles.
   Vite stays: `bun-plugin-svelte` can't run the `tagRoots` preprocessor the F8 overlay needs (#297).
-- `go vet ./...` at the repo root fails if `frontend/dist` is missing (it's `//go:embed`ed). Build the
-  frontend first, or vet `./internal/...` only.
-- `frontend/wailsjs/` is generated by Wails from the bound Go methods. Never edit it by hand; it
-  regenerates on `wails dev`/`wails build` (or `wails generate module -tags webkit2_41`).
+- `go vet ./...` at the repo root fails if `frontend/dist` is missing (it's `//go:embed`ed). `make test`
+  and `make check` build it first when it is missing; by hand, build the frontend first or vet `./internal/...` only.
+- `frontend/bindings/` is generated by `wails3 generate bindings` from the bound Go methods, and
+  `frontend/src/lib/wails/App.ts` and `models.ts` by `frontend/scripts/bindings.mjs` over it. Never edit
+  them by hand: `make bindings` writes them, and `make dev`/`make dev-page` run it on each Go rebuild.
+  The page imports the bound methods from `lib/wails/App` (each call goes through
+  `window.go.main.App`, so a probe can swap one for a stand-in), the Go structs from `lib/wails/models`
+  (`vmangos.Area`, as v2 had them), the runtime (events, clipboard, window) from `lib/wails/runtime`,
+  and reads a Go map through `goMap`/`goIntMap` (`lib/wails/maps.ts`). The bindings are generated as
+  interfaces (`-i`), so a reply is Go's JSON as is and Svelte's `$state` makes it reactive (it does not
+  with Wails' model classes, #854); `lib/wails/v2.ts` types slices and maps without null, as v2 did. There
+  is no `createFrom`: build a Go struct as a typed object literal.
+- The app is one service (`App`, `application.NewService` in `main.go`); `wails_runtime.go` holds the
+  dialog, event and window helpers the bound methods call (`a.openFile`, `a.emit`, `a.setTitle`, and
+  `a.window`/`a.newWindow` for the tool windows that open as their own OS windows, `app_toolwindows.go`). The browser page is a separate build (`-tags server`): it has no window, no
+  native dialogs and no native clipboard (the page uses the browser's), and `serverMode` tells the Go side.
 
-## Testing notes (docs/TESTS.md)
+## Testing
 
-- Before working out how to test or verify a change, read `docs/TESTS.md`. It holds the general
-  methods (unit tests, the probes, the dev page in headless Chrome or Claude in Chrome, scenes,
-  measuring performance) and an index of the checks for each feature, which live in
-  `docs/tests/<area>.md`. A check in the live app worth repeating becomes a probe
-  (`frontend/probes/<name>.js`, run with `bun run probe <name>`) rather than a paragraph.
-- When you find a good way to test something (a command, a scene or spot on the map, a
-  `javascript_tool` probe, a fixture), or a trap that cost you time while testing, add it to the
-  area's file under `docs/tests/` (a general method goes in `docs/TESTS.md` itself), and add its
-  heading to the index in `docs/TESTS.md`, in the same commit as the work or in its own commit. Say
-  what it checks, how to run it, and what to watch out for. Update an entry that turns out to be
-  wrong instead of adding a second one.
+- A check in the live app worth repeating becomes a probe (`frontend/probes/<name>.js`, run with
+  `bun run probe <name>`; `--list` names them).
 
 ## Architecture
 
@@ -160,11 +174,17 @@ make docs            # the docs site (VitePress, docs/.vitepress) → docs/.vite
   - `mapfile` reads and writes `.wmap` files; `config` keeps the user's settings; `heightmap` reads
     and writes heightmap PNGs; `recovery` autosaves maps with unsaved changes for after a crash;
     `sessionlog` keeps each session's status lines in a file; `handoff` passes a bound method's large
-    binary reply to the page as one GET.
+    binary reply to the page as one GET; `records` is what follows a creature, object, item or spell
+    save (the world server's reload, the game's stale caches, client files waiting for the game),
+    shared by the app's Save bindings and `meldtool`'s write commands; `scripts` keeps the user's Lua scripts folder; `session` carries a
+    shared editing session's messages between the host and its guests, in the host's order.
   - For tests: `sandbox` copies the client's Data folder for the probes, `testclient` finds the
     client and server the client-dependent Go tests read, and `cmd/meldtool` inspects `.wmap` files,
-    tiles, MPQs and the bound methods (docs/TESTS.md).
-  - `mpq` is our own read-only MPQ reader; `wow` opens the client, decodes BLP, M2 and WMO, dresses
+    tiles, MPQs and the bound methods.
+  - `mpq` is our own read-only MPQ reader (a `Set` knows its client's build: 1.12.1, 2.4.3 or 3.3.5a,
+    which `clientbuild` reads from Wow.exe's version resource or the archive names, #1063, and opens
+    a later client's locale folder too, in that build's order; Meld's patch is `patch-3.MPQ` but in
+    3.3.5a, `patch-4.MPQ`: take it from `vmangos.PatchPath` or `Set.PatchName`, #1065); `wow` opens the client, decodes BLP, M2 and WMO, dresses
     creature looks, builds minimap overviews and serves `/wow/*`.
   - `adt` reads and rewrites 1.12 tiles: terrain, textures and alpha maps, liquids (MCLQ), models,
     holes and ground effects, and builds new tiles.
@@ -172,14 +192,14 @@ make docs            # the docs site (VitePress, docs/.vitepress) → docs/.vite
     map's WDL horizon redrawn for the block, `wdl.go`), the map and spawn exports, the world database's spawns, templates and looks, the DBC tables the editor
     needs (maps, zones, emotes, liquids, ground effects), and launching the client and servers.
   - `stdb` is a SpacetimeDB HTTP client, and `lyracore` a LyraCore realm on it (its Shard and
-    packed guids): with a realm set (`lyracore editor`, or Preferences › LyraCore Realm…), spawns are
+    packed guids): with a realm set (`lyracore editor`, or Edit › Preferences › Folders › LyraCore Realm…), spawns are
     read from it and saved live through its operator reducers instead of VMaNGOS's database
-    (`vmangos.ReadLyraSpawns`, `vmangos.ApplyLyraSpawnEdits`; docs/architecture/client.md, LyraCore realms).
+    (`vmangos.ReadLyraSpawns`, `vmangos.ApplyLyraSpawnEdits`; LYRACORE.md).
   - `game` starts the client and tells whether it and the servers run; no patch write closes or
     restarts anything (#661: a write waits for a running game, `installClient` in `app_pending.go`).
     The client is Wow.exe, or Benilla (the
     open-source 1.12.1 client, `config.GameClient`, started from its folder with `WOW_DATA`,
-    `WOW_USER`, `WOW_PASS`, `WOW_REALM` and `WOW_CHAR`; see docs/BENILLA.md). Launch (`LaunchGameAt`)
+    `WOW_USER`, `WOW_PASS`, `WOW_REALM` and `WOW_CHAR`). Launch (`LaunchGameAt`)
     puts the Game Login's character where the camera is: `Engine.playerSpot` finds the ground or
     model below the camera in the server's coordinates (`io/portCoords.ts` `serverSpot`), and
     `vmangos.PlaceCharacter` writes it into the character's row once the server has logged it out.
@@ -197,37 +217,19 @@ make docs            # the docs site (VitePress, docs/.vitepress) → docs/.vite
   - `engine.terrain`, `engine.objects` and `engine.history` are getters for the active
     document.
   - On tab switch, `Engine.activate` stashes the live `editor` per-map fields into the old
-    document's `meta` and loads the new one's. Add any new per-map editor field to `DocMeta`,
-    `stashActive` and `activate`.
+    document's `meta` and loads the new one's. Add any new per-map editor field to `DocMeta`
+    and to `engine/docMeta.ts` (`DOC_META_KEYS`, `stashMeta`, `loadMeta`, which those two call; `tests/docMeta.test.ts`
+    checks the round trip).
   - The tab list for the UI is `docs` in `editor.svelte.ts`.
+  - A document's scene objects are listed once, in `MapDocument.sceneObjects()`, which `activate` and
+    `closeDocument` add and remove. A new per-map layer goes there.
 - **State**: `lib/state/editor.svelte.ts` holds Svelte 5 runes (`editor`, `stats`, `ui`). The engine
   *reads* `editor.*` each frame. **Never write per-frame data into reactive state.** `stats` is
   throttled to 2 Hz for this reason.
 
-## Architecture docs
-
-The architecture lives in `docs/architecture/`, one file an area. It is a reference, not a step
-before every change: **read an area's doc when the issue's notes don't already say which code to
-change and what the traps are**, or when a change reaches past the code the notes name. Update the
-docs **once an issue**, in its last commit or a commit of its own, and only for what a later reader
-needs: a feature's behaviour and where it lives, a rule, a trap, a decision. A renamed or moved
-function needs a doc edit only where a doc names it. A new area gets its own file and a line here.
-The test docs are kept to the same rule (see "Testing notes"): a check worth repeating still goes in.
-
-| Doc | What it covers |
-|---|---|
-| `docs/architecture/terrain.md` | The `.wmap` format, heights, holes, splat paint and the paint mask, map data (zones, flags), baked shadows, the far horizon, ground effects, growing a region, the start dialog, zones and the world map |
-| `docs/architecture/tools.md` | The `Tool` interface, brush size and image brushes, Sculpt's painting, Stamp and brush stacks, the doodad and spawn brushes, the Select tool, the clipboard and nudging, the selection outline and gizmo |
-| `docs/architecture/objects.md` | Attachments, `ObjectLayer` (instancing, BVH picking, LOD, WMO group culling, WMO rooms and the portal gate), prop animation, lights, flames, particles, ribbons and texture animation |
-| `docs/architecture/water.md` | Liquid layers, the water brush, the sea, the liquid shader and MCLQ export |
-| `docs/architecture/lighting.md` | Shaders, the sky and time of day, shadow cascades, client lighting and clouds |
-| `docs/architecture/ui.md` | The window layout, the asset browser (search, tabs, sets, prefabs, thumbnails), the dock, the Inspector, History and Map Properties |
-| `docs/architecture/client.md` | The `/wow/*` endpoints, coordinates, the asset registry, WMO doodad sets, and spawns: looks, editing, waypoints, names and the creature editor |
-| `docs/architecture/scripting.md` | The Lua engine (wasmoon), Noggit Red's script API, the script host and its undo step, the scripts folder and the Scripts window, script brushes (the Script Brush tool), noise maps and images |
-
 ## Rules that cut across the code
 
-These are repeated from the docs above, since breaking one breaks things far from where you work.
+Breaking one of these breaks things far from where you work.
 
 - **Every edit must be undoable** through `History`. Undo closures write per-map state through
   `editor` at call time, never through captured arrays, because tab switches replace those arrays.
@@ -253,7 +255,7 @@ These are repeated from the docs above, since breaking one breaks things far fro
   (`Meld scene {...}`) with the map, camera, hour, tool, selection and view prefs. A map
   with unsaved changes is first written to a copy in `<user cache>/Meld/scenes`
   (`SaveSceneMap`, the last 20 kept). Help > Load Scene from Clipboard opens it again. When a
-  user pastes a scene, load it in `make dev`'s browser page with `await window.__loadScene(text)`
+  user pastes a scene, load it in `make dev-page`'s browser page with `await window.__loadScene(text)`
   (and `window.__sceneText()` gives the current one). Loading sets the view prefs, which are
   saved to the user's config.
 
@@ -281,7 +283,7 @@ These are repeated from the docs above, since breaking one breaks things far fro
 
 ## Conventions
 
-- TypeScript strict, no `any` in committed code. Prettier formats the frontend (`frontend/.prettierrc.json`:
+- TypeScript strict, no `any` in committed code (ESLint enforces it, with `as unknown as` only behind a disable comment that says why: `bun run lint`). Prettier formats the frontend (`frontend/.prettierrc.json`:
   tabs, single quotes, no semicolons, 240 columns): run `make format` before committing, since `make check`
   fails on a file Prettier would change.
 - Svelte 5 runes only (`$state`, `$derived`, `$props`, `onclick=`). No legacy `export let` or
@@ -289,9 +291,12 @@ These are repeated from the docs above, since breaking one breaks things far fro
 - UI styling: plain CSS with the tokens in `frontend/src/app.css` (dark editor theme). No UI
   framework dependency.
 - Avoid per-frame allocations in hot paths (brush loops, `frame()`). Reuse vectors and buffers.
-- In agent shells, write source, edit scripts and any text with backticks, mixed quotes or backslashes
-  (client paths) with the Write and Edit tools, never a Bash heredoc: it fails to parse or halves the
-  backslashes (short heredocs, such as a commit message, are fine).
+- In agent shells, an unquoted heredoc delimiter (`<<EOF`) expands `$` and backticks and halves
+  backslashes; a quoted one (`<<'EOF'`) protects `$` and backticks, so a commit message or a
+  `--body-file` with backticks is fine that way. It still halves doubled backslashes in the agents'
+  Git Bash (`\\` comes out as `\`), so write any text with backslashes (client paths) with the Write and
+  Edit tools, never a heredoc, and write multi-line source and edit scripts that way too: a long code
+  block in a command can also trip the harness's own command parser.
 - The app ships asset-free. All models and textures come from the user's own WoW install at
   runtime; there are no built-in prefabs. The one exception is the helper shapes (`models/helpers.ts`,
   types `helper:*`, the owner's decision): generated cubes, discs, spheres and a human-height post,

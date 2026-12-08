@@ -23,6 +23,9 @@ type scriptTable struct {
 	keyMax   int
 	// keyDefault is the key of a row the script gives none (the table's default).
 	keyDefault int
+	// title is the column that names a row, for the script's comments and the import plan ("" for
+	// "name"; quest_template's is "Title").
+	title string
 	// thing names a row's subject in messages ("item"), things in the script's header ("Items").
 	thing, things string
 	// editor is where the script loads, for its header.
@@ -34,6 +37,14 @@ var itemScript = scriptTable{name: itemTable, key: "patch", entryMax: 1<<24 - 1,
 
 var spellScript = scriptTable{name: spellTable, key: "build", entryMax: math.MaxUint16, keyMax: math.MaxUint16, keyDefault: spellBuild,
 	thing: "spell", things: "Spells", editor: "Meld's spell editor (Tools > Spells)"}
+
+// titleColumn is the column that names a row.
+func (t scriptTable) titleColumn() string {
+	if t.title == "" {
+		return "name"
+	}
+	return t.title
+}
 
 // keyColumns are the table's key columns as TemplateColumns, for writing and checking them.
 func (t scriptTable) keyColumns() []TemplateColumn {
@@ -92,26 +103,29 @@ func templateScript(t scriptTable, cols []TemplateColumn, rows []batchRow, extra
 		vals := make([]string, len(cols))
 		name := ""
 		for i, c := range cols {
-			v := f[i]
-			if c.Name == "name" {
-				name = v
+			if c.Name == t.titleColumn() {
+				name = f[i]
 			}
-			if v == "NULL" && c.Nullable {
-				vals[i] = "NULL"
-				continue
-			}
-			if c.Kind == "text" {
-				vals[i] = sqlQuote(v)
-			} else if s, err := sqlValue(c, v); err == nil {
-				vals[i] = s
-			} else {
-				vals[i] = sqlQuote(v)
-			}
+			vals[i] = scriptValue(c, f[i])
 		}
 		fmt.Fprintf(&b, "\n-- %s (entry %s, %s %s)\nREPLACE INTO `%s` (%s) VALUES\n(%s);\n",
 			commentSafe(name), f[0], t.key, f[1], t.name, strings.Join(names, ", "), strings.Join(vals, ", "))
 	}
 	return b.String()
+}
+
+// scriptValue is a value read from the database (batchRows' unescaped field) as an SQL literal of
+// column c: NULL as NULL where the column takes it, text quoted, a number as it is.
+func scriptValue(c TemplateColumn, v string) string {
+	if v == "NULL" && c.Nullable {
+		return "NULL"
+	}
+	if c.Kind != "text" {
+		if s, err := sqlValue(c, v); err == nil {
+			return s
+		}
+	}
+	return sqlQuote(v)
 }
 
 // commentSafe is text for a "--" comment line: one line.
@@ -158,7 +172,12 @@ func (p scriptPlan) entries() []int {
 
 // tableOrder is the world database's columns of the table, in its order.
 func tableOrder(db worldDB, t scriptTable) ([]string, error) {
-	raw, err := runSQL(db, "SHOW COLUMNS FROM `"+t.name+"`")
+	return columnOrder(db, t.name)
+}
+
+// columnOrder is the world database's columns of table, in its order.
+func columnOrder(db worldDB, table string) ([]string, error) {
+	raw, err := runSQL(db, "SHOW COLUMNS FROM `"+table+"`")
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +186,7 @@ func tableOrder(db worldDB, t scriptTable) ([]string, error) {
 		order = append(order, f[0])
 	}
 	if len(order) == 0 {
-		return nil, errors.New("the world database has no " + t.name)
+		return nil, errors.New("the world database has no " + table)
 	}
 	return order, nil
 }
@@ -226,7 +245,7 @@ func planScript(t scriptTable, script string, order []string) (scriptPlan, error
 			}
 			r.values[t.key] = strconv.Itoa(key)
 			plan.rows = append(plan.rows, r)
-			plan.keys = append(plan.keys, scriptRow{entry: entry, key: key, name: r.values["name"]})
+			plan.keys = append(plan.keys, scriptRow{entry: entry, key: key, name: r.values[t.titleColumn()]})
 		}
 	}
 	if len(plan.rows) == 0 {
@@ -270,21 +289,6 @@ func rowKey(entry, key int) string {
 	return strconv.Itoa(entry) + "|" + strconv.Itoa(key)
 }
 
-// importScript writes a script's rows of the table into the world database, replacing rows of the
-// same keys, and returns the plan it wrote. Every row is checked against the table's columns first
-// (cols, its columns but the keys), and nothing is written if one is refused.
-func importScript(db worldDB, t scriptTable, cols []TemplateColumn, script string) (scriptPlan, error) {
-	plan, err := readScript(db, t, script)
-	if err != nil {
-		return scriptPlan{}, err
-	}
-	sql, err := importSQL(t, cols, plan.rows)
-	if err != nil {
-		return scriptPlan{}, err
-	}
-	return plan, runScript(db, sql)
-}
-
 // importSQL is the REPLACE statements that write imported rows, each value checked against its
 // column; a column a row leaves out takes the table's default.
 func importSQL(t scriptTable, cols []TemplateColumn, rows []sqlRow) (string, error) {
@@ -298,23 +302,9 @@ func importSQL(t scriptTable, cols []TemplateColumn, rows []sqlRow) (string, err
 			if !ok || c.Name == "entry" || c.Name == t.key {
 				continue
 			}
-			var s string
-			switch {
-			case r.null[c.Name] && c.Nullable:
-				s = "NULL"
-			case r.null[c.Name]:
-				return "", fmt.Errorf("%s %s: %s can't be NULL", t.thing, entry, c.Name)
-			case c.Kind == "text":
-				// Kept as written, spaces and all; only the length is checked.
-				if c.MaxLen > 0 && len(v) > c.MaxLen {
-					return "", fmt.Errorf("%s %s: %s is longer than %d characters", t.thing, entry, c.Name, c.MaxLen)
-				}
-				s = sqlQuote(v)
-			default:
-				var err error
-				if s, err = sqlValue(c, v); err != nil {
-					return "", fmt.Errorf("%s %s: %w", t.thing, entry, err)
-				}
+			s, err := importValue(c, v, r.null[c.Name])
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", t.thing, entry, err)
 			}
 			names = append(names, "`"+c.Name+"`")
 			vals = append(vals, s)
@@ -322,4 +312,22 @@ func importSQL(t scriptTable, cols []TemplateColumn, rows []sqlRow) (string, err
 		fmt.Fprintf(&b, "REPLACE INTO `%s` (%s) VALUES (%s);\n", t.name, strings.Join(names, ", "), strings.Join(vals, ", "))
 	}
 	return b.String(), nil
+}
+
+// importValue is an imported value of column c (null when the script gave NULL) as SQL, checked
+// against the column.
+func importValue(c TemplateColumn, v string, null bool) (string, error) {
+	switch {
+	case null && c.Nullable:
+		return "NULL", nil
+	case null:
+		return "", fmt.Errorf("%s can't be NULL", c.Name)
+	case c.Kind == "text":
+		// Kept as written, spaces and all; only the length is checked.
+		if c.MaxLen > 0 && len(v) > c.MaxLen {
+			return "", fmt.Errorf("%s is longer than %d characters", c.Name, c.MaxLen)
+		}
+		return sqlQuote(v), nil
+	}
+	return sqlValue(c, v)
 }

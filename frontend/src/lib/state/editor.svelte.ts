@@ -1,28 +1,30 @@
-import type { SessionTab } from '../io/session'
 import { LAYERS } from '../terrain/layers'
 import type { FalloffCurve } from '../tools/brush'
-import type { DoodadBrush } from '../tools/doodadBrush'
-import type { FitMode } from '../terrain/fitGround'
-import type { BrushStack } from '../tools/brushStack'
+import type { SymmetryMode } from '../tools/symmetry'
 import { noRoles, type TextureRoles } from '../terrain/roles'
 import type { ScopedEffects, TextureEffects } from '../world/groundEffects'
 import type { TextureLooks } from '../world/textureLooks'
 import type { ReferenceImage } from '../terrain/referenceImage'
 import type { MapPath, PathKind } from '../terrain/paths'
+import type { Biome } from '../terrain/biome'
 import type { PasteHeightMode } from '../world/pasteHeight'
 import type { MaskPick } from '../terrain/maskSelect'
 import type { AreaShapeMode } from '../terrain/smoothArea'
-import { newSpawnBrush, type SpawnBrush } from '../tools/spawnBrush'
 import type { Bookmark } from '../engine/MapDocument'
 import type { PerfReport } from '../engine/perfMeter'
-import type { BrowserView } from '../wow/browserViews'
-import type { ModelSet } from '../wow/modelSets'
-import type { vmangos } from '../../../wailsjs/go/models'
+import type { vmangos } from '../wails/models'
+import type { ServerAction, ServerState } from '../io/serverMenu'
+
+// Moved out of this file (#459); re-exported so the older imports keep working. New code imports them
+// from their own modules.
+export { prefs, defaultPrefs, stepCameraSpeed, type Prefs } from './prefs.svelte'
+export { appLog, logLine, flushLog, startLogFile, clearLog, logFile } from './log.svelte'
+export { setStatus, setViewportHint, queueViewportHint, publishViewportHint } from './status.svelte'
 
 // Reactive editor state (Svelte 5 runes). The engine reads these values each
 // frame; it never stores per-frame data here (that would trigger re-renders).
 
-export type ToolId = 'select' | 'sculpt' | 'paint' | 'road' | 'water' | 'place' | 'clear' | 'doodad' | 'mapdata' | 'stamp' | 'path' | 'script'
+export type ToolId = 'select' | 'sculpt' | 'paint' | 'biome' | 'road' | 'water' | 'place' | 'clear' | 'doodad' | 'mapdata' | 'stamp' | 'path' | 'script'
 /**
  * What the Map data tool paints into the chunk headers: the zone (an AreaTable.dbc ID), the
  * impassable flag, or the cells that grow no ground effect doodads.
@@ -87,6 +89,12 @@ export const editor = $state({
 	 */
 	flattenLock: { on: false, x: 0, y: 0, z: 0 },
 	/**
+	 * Symmetry (#182, tools/symmetry.ts): the brush tools apply each stroke at its mirrored (or turned)
+	 * copies too, about `center` (world x, z; null for the map's centre). Per map, as the locked points
+	 * are: another map starts with it off.
+	 */
+	symmetry: { mode: 'off' as SymmetryMode, count: 4, center: null as { x: number; z: number } | null },
+	/**
 	 * Crevice digs the brush's solid centre into a trench and piles the ground onto both sides, in the
 	 * falloff band. `ridge` scales the pile: 1 keeps the dug volume, 0 only digs.
 	 */
@@ -147,6 +155,11 @@ export const editor = $state({
 	reference: null as ReferenceImage | null,
 	/** The map's paths (terrain/paths.ts, the Path tool, #167): roads drawn along a curve; saved with the map, never exported. */
 	paths: [] as MapPath[],
+	/**
+	 * The map's own copies of the biomes the Biome Brush painted with (#958), which `Terrain.biomeMap`'s
+	 * cells name by index (1 plus it); saved with the map. Replace the list, never edit it in place.
+	 */
+	mapBiomes: [] as Biome[],
 	/** The Path tool's picked path (its id) and point (its index); -1 for none. Not saved. */
 	pathId: -1,
 	pathPoint: -1,
@@ -282,7 +295,7 @@ export const editor = $state({
 	selection: null as { x0: number; z0: number; x1: number; z1: number } | null,
 	/** The gizmo's move arrows follow the selected model's own turn (local space) instead of the map's x and z. */
 	gizmoLocal: false,
-	paste: { terrain: true, textures: true, objects: true, blend: 2, heightOffset: 0, heightMode: 'set' as PasteHeightMode },
+	paste: { terrain: true, textures: true, objects: true, spawns: true, blend: 2, heightOffset: 0, heightMode: 'set' as PasteHeightMode },
 	grid: false,
 	/** Draws the 8x8-cell paint chunk edges, where the 1.12 four-texture limit applies. */
 	chunkLines: false,
@@ -326,7 +339,7 @@ export const editor = $state({
 })
 
 /**
- * The editor fields the brush tools of TerrainTools.ts read their settings from (`ToolSettings`). A new
+ * The editor fields the brush tools (BrushTool.ts and the tools on it) read their settings from (`ToolSettings`). A new
  * setting read there fails to compile until it is listed here, so the Stamp tool's per-brush copy has it.
  */
 export const TOOL_SETTING_KEYS = [
@@ -407,6 +420,8 @@ export const stats = $state({
 	drawCalls: 0,
 	triangles: 0,
 	objects: 0,
+	/** The monster and NPC spawns the open region holds (not game objects), set with `objects` at 2 Hz (#967). */
+	creatures: 0,
 	cursor: null as { x: number; y: number; z: number } | null,
 	/** The ground under the cursor, while View › Detail info is on (refreshed at 2 Hz like the rest). */
 	detail: null as DetailInfo | null,
@@ -432,214 +447,15 @@ export const wow = $state({
 	loading: false,
 	error: '',
 	files: 0,
+	/** The client's build (5875 for 1.12.1, 8606 for 2.4.3, 12340 for 3.3.5a), told by Go when it loads (#1063); 0 with none. */
+	build: 0,
+	/** The client's version, '1.12.1', '2.4.3' or '3.3.5a'; '' with none. */
+	version: '',
 	/** Bumped whenever the client changes so lists refetch. */
 	revision: 0,
 	/** Bumped when the client's liquid list (LIQUID_TYPES) was read, so the Water tool's select refreshes. */
 	liquidsRevision: 0,
 })
-
-/** User preferences, persisted in the app config (see lib/state/prefs.ts). */
-/** Camera speed steps: the preference is kept between a quarter and four times its normal speed. */
-export function stepCameraSpeed(faster: boolean) {
-	const next = prefs.cameraSpeed * (faster ? 1.25 : 0.8)
-	prefs.cameraSpeed = Math.min(4, Math.max(0.25, next))
-}
-
-export const prefs = $state({
-	/** Draw the terrain as a wireframe (for checking its triangles). */
-	wireframe: false,
-	/** Paint's "Show unpaintable chunks": tint the chunks full with four other textures, which refuse the paint texture. */
-	showUnpaintable: false,
-	/** Lighting › Client Lighting: the sun, sky light, fog and water colours follow the client's lights where the camera is. */
-	clientLighting: false,
-	/** Lighting › Baked Shadows: a region's ground darkened where the client's tiles bake shadow (MCSH), as the game draws it. */
-	bakedShadows: true,
-	/** Import/Export › Minimap Tiles with All Models: the trees too, not only the buildings the client's own tiles show. */
-	minimapAllModels: false,
-	/** View › Far Horizon: past an open region, the map's coarse WDL ground in the fog colour, as the client draws it. */
-	showHorizon: true,
-	/** View › Bounding boxes: draw a box around every model (Noggit Red's model boxes). */
-	showBoxes: false,
-	/** View › Hover outline (#641): a faint stroke round the model or spawn a Select click would pick. */
-	hoverOutline: true,
-	/** View › Area triggers: draw the map's AreaTrigger.dbc volumes (dungeon portals and the like, #141). */
-	showAreaTriggers: false,
-	/** View › Flight paths: draw the map's flight stops and the routes from them (TaxiNodes.dbc and TaxiPath.dbc, #180). */
-	showFlightPaths: false,
-	/** The climb view: tint the ground too steep for a character to walk up (Noggit Red's View › Climb; Meld's Terrain › Climb). */
-	climbView: false,
-	/**
-	 * View › Walkable ground (#175): the navmesh the server's MoveMapGenerator would build, drawn over
-	 * the ground around the camera (world/nav/NavPreview.ts).
-	 */
-	navView: false,
-	/**
-	 * View › Server's mmaps (#240): the walkable-ground view shows the navmesh the world server loaded,
-	 * read from its movement maps (data/mmaps), instead of building one in the browser.
-	 */
-	navServer: false,
-	/** View › Height contours (#22, Noggit Red's): dark lines along the ground every contourStep yards of height. */
-	showContours: false,
-	/** The minimap window's Light zones (#26): the map's Light.dbc spheres, the radius each is full at and fades out by. */
-	minimapLights: false,
-	/** The minimap attached to the dock above Layers (#749), the default; off, it is a floating window. `ui.minimap` (M) shows it in either place. */
-	minimapDocked: true,
-	contourStep: 4,
-	/** The climb view's steepest walkable slope, in degrees (Noggit Red's default is 49). */
-	climbAngle: 49,
-	/** Show each kind of layer; hiding one doesn't change the map. */
-	showTerrain: true,
-	showWater: true,
-	showObjects: true,
-	/** Camera › Locked cursor (#19, Noggit Red's): a brush stays on its ground point while the camera moves; only the mouse moves it. */
-	lockedCursor: false,
-	/** Graphics › FPS limit (#24): frames a second at most, 0 for the screen's rate. */
-	fpsLimit: 0,
-	/** Help › Benchmark maps' size (#322): how many times its default count a benchmark map places (BENCH_SCALES). */
-	benchScale: 1,
-	/** The client maps pinned to the top of the Start dialog's map list (#47), by Map.dbc ID. */
-	pinnedMaps: [] as number[],
-	/** Models › Fit Ground to Selection (#168): yards under the floor, the blend ring's width, which way the ground may move, cutting holes, and how far from the ground a floor counts. */
-	fitGround: { margin: 0.2, falloff: 6, mode: 'both' as FitMode, holes: false, reach: 4 },
-	/** The Place tool's Fit ground (#207): a model placed on open ground has the ground fitted under it with `fitGround`'s settings. */
-	placeFitGround: false,
-	/** Preferences › Autosave (#177): minutes between recovery copies of the maps with unsaved changes, 0 for none. */
-	autosaveMinutes: 3,
-	/** Preferences › Theme (#49): the editor's colours, or the desktop's light or dark setting. */
-	theme: 'dark' as 'dark' | 'light' | 'system',
-	/** Graphics › Anti-aliasing (#24), mirrored to localStorage by display.ts and applied at the next start. */
-	antialias: true,
-	/** View › Layers › Doodads (m2 models) and Buildings (wmo), each on its own under Objects (#43). */
-	showDoodads: true,
-	showBuildings: true,
-	/** The creatures and game objects the world database places in a region, by kind. */
-	showMonsters: true,
-	showNpcs: true,
-	showGameObjects: true,
-	/**
-	 * The world events (game_event IDs) whose spawns are shown (#143): a spawn of an event appears only
-	 * while its event is shown, and one an event takes away leaves while it is. None by default, so a
-	 * town shows its everyday spawns.
-	 */
-	shownEvents: [] as number[],
-	/** Draw every creature's waypoint path, not only the selected one's. */
-	showAllPaths: false,
-	/** View › Spawn pools (#172): a ring in its pool's colour round every pooled spawn, and the region's pools drawn in the viewport legend. */
-	showPools: false,
-	/** Names over the creatures and game objects, with a creature's level and rank (#125). */
-	spawnNames: true,
-	/** View › Names seen as Alliance or Horde (#134): a creature's name is red, yellow or green by how its faction treats that side. */
-	namesSide: 'alliance' as 'alliance' | 'horde',
-	/**
-	 * Creatures and game objects stay drawn with the camera in a building, where the rest of the world
-	 * shows only through its doorways (#150).
-	 */
-	spawnsThroughWalls: true,
-	/** A click on a creature in the Select tool opens it in the creature editor. */
-	renderScale: 1,
-	viewDistance: 1,
-	fog: true,
-	cameraSpeed: 1,
-	mouseSensitivity: 1,
-	invertY: false,
-	/**
-	 * Orbit View (true, the default, #750): the camera's target rides the ground and the camera stays above
-	 * it; false is Flying View, where the camera flies anywhere (caves included). `lib/ui/cameraView.ts`.
-	 */
-	cameraFollowGround: true,
-	/** The flying camera stays at least 3 yards above the ground (camera collision); off, it enters caves. */
-	cameraCollision: false,
-	/** A pen's pressure scales sculpt speed and paint strength (a mouse is unchanged). */
-	tabletSupport: false,
-	/** With Tablet support, a pen's pressure also sizes the brush tools' radius (Noggit Red's Use Tablet on the radius slider). */
-	tabletRadius: false,
-	/** Hour of day 0-24 (sun/moon position, lighting, sky). */
-	timeOfDay: 13,
-	/** Animate a full day/night cycle (one day ≈ cycleMinutes). */
-	dayCycle: false,
-	cycleMinutes: 10,
-	clouds: true,
-	shadows: 'medium' as 'off' | 'medium' | 'high',
-	/** Flames + dynamic lights on torches, braziers, lamps… */
-	propEffects: true,
-	/** The models' particles (flames, smoke, sparks, spray) as the client emits them; off, a torch shows a drawn flame instead. */
-	particles: true,
-	/** Play props' idle animations (windmills, flags, flames…). */
-	animations: true,
-	/** Leave out models too small on screen to see (a pixel or two), which dense zones have thousands of. */
-	cullSmallModels: true,
-	/** Draw the ground effects: the grass tufts, flowers and pebbles the game grows on each texture. */
-	showGroundEffects: true,
-	/** The Detail info readout in the viewport's corner: tile, chunk, cell, height, layers and liquids under the cursor. */
-	detailInfo: false,
-	/** Run File › Check Map when Compile to Client or Compile All starts, and stop it on an error finding (#195). */
-	checkBeforeCompile: false,
-	/** Compile to Server rebuilds the server's movement maps (mmaps) of the tiles it rebuilt (#173); read by Go from the saved prefs. */
-	buildMoveMaps: true,
-	/** View › Performance Overlay (#179): where the frame's time goes, by subsystem and GPU pass, in the viewport's corner. */
-	perfOverlay: false,
-	/** Every file read from the client (models, textures, lists) goes into the Log window too, with its time (noggit's "additional file loading log"). */
-	logFileLoading: false,
-	/** How many cells of a chunk grow tufts: the client's Ground Clutter stops Low, Medium and High, 16, 32 and 48 (`frillDensity` in world/groundEffects.ts). */
-	groundEffectDensity: 'normal' as 'sparse' | 'normal' | 'full',
-	/** Right dock width in px and collapsed panel ids (Photoshop-style dock). */
-	dockWidth: 320,
-	collapsedPanels: ['properties'] as string[],
-	/** The right dock hidden on its own (View › Layers panel, the dock's ✕; #653). Tab's hide-panels works on top of it. */
-	dockHidden: false,
-	/** The asset browser along the bottom: its height in px, whether it is folded away, and its tile size. */
-	browserHeight: 300,
-	browserCollapsed: false,
-	browserTile: 112,
-	/** The names under the asset browser's tiles and in its preview (#655); off, the tiles are only pictures. */
-	browserNames: true,
-	/** The toolbar's icon size in px (Preferences › Toolbar), from TOOLBAR_ICON_MIN to TOOLBAR_ICON_MAX (#128). */
-	toolbarIcon: 22,
-	/** Preferences › Toolbar on the left or the right of the window (#654). */
-	toolbarSide: 'left' as 'left' | 'right',
-	/** Preferences › Interface size (#372): the whole UI scaled by this factor (CSS zoom, lib/ui/uiScale.ts), 1 to 2. */
-	uiScale: 1,
-	/** The start dialog that offers the client and server folders (#689): "Don't ask again" stops it. */
-	skipFolderSetup: false,
-	/** The asset browser's tab (a catalog kind, 'all' or a spawn kind) and where each tab was (wow/browserViews.ts). */
-	browserKind: 'm2',
-	browserViews: {} as Record<string, BrowserView>,
-	/** Recently picked assets (catalog keys), newest first. */
-	recentAssets: [] as string[],
-	/** The favourite assets (catalog keys), starred with a right-click in the asset browser, shown first there. */
-	favoriteAssets: [] as string[],
-	/** Preferences › Hotkey Manager (#396): the shortcut rows the user rebound, row id → its keys (lib/ui/commands.ts `Keymap`). Only changed rows; replace it, never edit it in place. */
-	keymap: {} as Record<string, string[]>,
-	/** The author's model sets (wow/modelSets.ts), shown in the asset browser's Sets tab, and the name of the one shown. */
-	modelSets: [] as ModelSet[],
-	modelSet: '',
-	/** The doodad brushes (tools/doodadBrush.ts) and the name of the one the Doodad brush tool paints with. */
-	doodadBrushes: [] as DoodadBrush[],
-	/** The Doodad tool's spawn brush (Creatures mode, #171): its creature templates with weights and its settings. */
-	spawnBrush: newSpawnBrush() as SpawnBrush,
-	/** The Stamp tool's brush stacks (tools/brushStack.ts) and the name of the one it applies. */
-	brushStacks: [] as BrushStack[],
-	brushStack: '',
-	doodadBrush: '',
-	/**
-	 * The Script Brush tool (#29): the scripts folder's file it loads, and its brushes' setting (tag) values,
-	 * by `file/brush` and then the tag's label. Replace an inner record, never edit it in place.
-	 */
-	scriptBrush: '',
-	scriptBrushTags: {} as Record<string, Record<string, number | string | boolean>>,
-	/** The folder of the user's own greyscale images that shape the image brushes (editor.brushImage). */
-	brushImageDir: '',
-	/** The folder the author's prefabs are kept in (#170), listed by the asset browser's Prefabs tab. */
-	prefabDir: '',
-	/** How a placed prefab varies (#170): `on`, each root turned up to `turn` degrees, scaled by up to `scale`, dropped with the chance `drop`. */
-	prefabVary: { on: false, turn: 15, scale: 0.1, drop: 0 },
-	/** The Item Editor's search order (#677): a key of `vmangos.itemSorts` (name, entry, quality, itemLevel, requiredLevel), and whether it runs high to low. */
-	itemSort: 'name',
-	itemSortDesc: false,
-	/** The tabs open at the last close, reopened at the next start (io/session.ts). */
-	session: { tabs: [] as SessionTab[], active: 0 },
-})
-export type Prefs = typeof prefs
 
 /** An entry of the viewport's right-click menu: an action, or a separator. */
 export interface ContextItem {
@@ -649,6 +465,10 @@ export interface ContextItem {
 	danger?: boolean
 	separator?: boolean
 	run?: () => void
+	/** Why it is disabled, or what it does: the item's tooltip, and a line under a disabled item. */
+	hint?: string
+	/** Names a group of items a later answer replaces in the open menu (io/gameCharacter.ts). */
+	tag?: string
 }
 
 /** A project (#48): its name, its folder and the client folder it edits. */
@@ -658,8 +478,58 @@ export interface ProjectInfo {
 	clientPath: string
 }
 
+/** The dialogs `ui.dialog` opens (components/AppDialogs.svelte); null when none is open. */
+export type DialogId =
+	| 'stack'
+	| 'biomes'
+	| 'about'
+	| 'help'
+	| 'log'
+	| 'shortcuts'
+	| 'hotkeys'
+	| 'quit'
+	| 'closeDoc'
+	| 'closeSession'
+	| 'revert'
+	| 'publish'
+	| 'textures'
+	| 'effects'
+	| 'zones'
+	| 'portals'
+	| 'graveyards'
+	| 'lights'
+	| 'looks'
+	| 'heightmap'
+	| 'watermap'
+	| 'gameLogin'
+	| 'lyracore'
+	| 'saveSpawns'
+	| 'changes'
+	| 'mapProps'
+	| 'weapon'
+	| 'recovery'
+	| 'fitGround'
+	| 'spawnRules'
+	| 'worldMap'
+	| 'erode'
+	| 'smoothArea'
+	| 'compileBeforeLaunch'
+	| 'soapOff'
+	| 'externalDb'
+	| 'project'
+	| 'folderSetup'
+	| 'preferences'
+	| 'otherClient'
+	| 'hostSession'
+	| 'joinSession'
+
+/** The Preferences dialog's pages (components/PreferencesDialog.svelte, #752). */
+export type PrefsPage = 'general' | 'folders' | 'camera' | 'graphics' | 'compile' | 'game'
+
 export const ui = $state({
 	status: 'Ready',
+	/** The options bar's Symmetry › Pick centre is armed: the next click on the ground sets the centre (#182). */
+	symmetryPick: false,
 	/** A short-lived notice drawn big over the viewport (e.g. the placement scale while Shift+scrolling); '' when none. */
 	viewportHint: '',
 	/** Bumped with every hint, so the view can restart its fade even when the text is unchanged. */
@@ -678,42 +548,15 @@ export const ui = $state({
 	/** The active map's paint mask has something in it. */
 	maskActive: false,
 	pasting: false,
-	dialog: null as
-		| 'stack'
-		| 'about'
-		| 'help'
-		| 'log'
-		| 'shortcuts'
-		| 'hotkeys'
-		| 'quit'
-		| 'closeDoc'
-		| 'revert'
-		| 'publish'
-		| 'textures'
-		| 'effects'
-		| 'zones'
-		| 'portals'
-		| 'lights'
-		| 'looks'
-		| 'heightmap'
-		| 'watermap'
-		| 'gameLogin'
-		| 'lyracore'
-		| 'saveSpawns'
-		| 'mapProps'
-		| 'weapon'
-		| 'recovery'
-		| 'fitGround'
-		| 'spawnRules'
-		| 'worldMap'
-		| 'erode'
-		| 'smoothArea'
-		| 'compileBeforeLaunch'
-		| 'project'
-		| 'folderSetup'
-		| null,
+	dialog: null as DialogId | null,
+	/** The dialog the Changes window (#959) goes back to when it closes: the write's own (Publish, Save Spawns), or null. */
+	changesBack: null as DialogId | null,
+	/** The page the Preferences dialog (Edit › Preferences…, #752) shows; kept between openings. */
+	prefsPage: 'general' as PrefsPage,
 	/** Tab hides every panel but the menu bar (the toolbar, options bar, asset browser, dock and status bar), as noggit's Tab does. */
 	hidePanels: false,
+	/** The window is in full screen (F11), kept by `trackFullScreen`; with the panels hidden too, the menu bar goes (#1086). */
+	fullScreen: false,
 	/** U: the top-down 2D view, as noggit's tile mode: straight down, no perspective, the wheel zooms. */
 	topDown: false,
 	/** View › Reference Image: the window that lays the author's plan over the map (#184). */
@@ -732,6 +575,14 @@ export const ui = $state({
 	flightPaths: false,
 	/** A route's fly-along preview is moving the camera (Engine.flyTaxi); Esc or Stop ends it. */
 	taxiFlying: false,
+	/** World › Transports: the window that lists the boats and zeppelins whose routes touch the open map (#954). */
+	transports: false,
+	/** The transport (entry) whose preview is sailing (Engine.sailTransport), null for none; Esc or Stop ends it. */
+	transportSailing: null as number | null,
+	/** World › Lifts: the window that lists the open region's lifts and elevators (type 11 game objects) and edits their loops (#956). */
+	lifts: false,
+	/** A lift's preview is playing (Engine.playLift); Esc or Stop ends it. */
+	liftPlaying: false,
 	/** The spawn (key) and equipment slot (0 main hand, 1 off hand, 2 ranged) the weapon dialog fills. */
 	weaponPick: null as { key: string; slot: number } | null,
 	/** The yes/no prompt open over everything else (`lib/state/confirm.ts` askConfirm, #581); null when none. */
@@ -773,19 +624,23 @@ export const ui = $state({
 	spawnPick: null as { mode: 'lead' | 'follow' | 'pool' | 'joinPool' | 'joinMother'; key: string } | null,
 	/**
 	 * The creature editor, full screen: the creature template `entry`, and the spawn `key` it was
-	 * opened from (null for a template alone, such as a new creature).
+	 * opened from (null for a template alone, such as a new creature); `field` opens it on that column
+	 * (File › Check Map's Edit, #951).
 	 */
-	creatureEditor: null as { key: string | null; entry: number } | null,
+	creatureEditor: null as { key: string | null; entry: number; field?: string } | null,
 	/**
 	 * The game object editor, full screen (#136): the game object template `entry`, and the spawn `key`
-	 * it was opened from (null for a template alone, such as a new object).
+	 * it was opened from (null for a template alone, such as a new object); `tab` opens it on that tab
+	 * (the right-click menu's Edit text…, #139) and `field` on that column (File › Check Map's Edit, #951).
 	 */
-	objectEditor: null as { key: string | null; entry: number } | null,
+	objectEditor: null as { key: string | null; entry: number; tab?: 'text'; field?: string } | null,
 	/**
 	 * The large preview window (#197, the right-click menu's Preview): a model type (`m2:`, `wmo:` with
 	 * its set, `helper:`, or a spawn's dressed type), its name and its scale; null while closed.
 	 */
 	modelPreview: null as { title: string; type: string; scale: number } | null,
+	/** Swap sign (#843, the right-click menu on a sign doodad): the picker of the client's sign models is open. */
+	signSwap: false,
 	/** Camera › Walking View (#21, #750): the FPS camera, 3 yd above the ground; off returns to the camera it started from. */
 	walkCamera: false,
 	/**
@@ -813,21 +668,40 @@ export const ui = $state({
 	spellEditor: null as { entry: number } | null,
 	/** The Icons tool (#683, Tools › Icons…), open on `icon` ('' for none picked yet). */
 	iconsTool: null as { icon: string } | null,
+	/** The Sound tool (#684, Tools › Sounds…), open on the SoundEntries row `id` (0 for none picked yet). */
+	soundsTool: null as { id: number } | null,
+	/**
+	 * The Characters and Accounts tool (#855, Tools › Characters and Accounts…): the `account` open (0 for
+	 * none, -1 while making one) and its character `guid` open (0 for the account's own page).
+	 */
+	characterEditor: null as { account: number; guid: number } | null,
 	/** The doodad brush editor, full screen (components/DoodadBrushEditor.svelte). */
 	brushEditor: false,
-	/** The game Meld closes and opens around an export (Game › Game Client): Wow.exe or Benilla. */
+	/** It shows in its own OS window (#911), so the main window's keys still reach the map. */
+	brushEditorWindow: false,
+	/** The game Meld closes and opens around an export (Preferences › Game): Wow.exe or Benilla. */
 	gameClient: 'wow' as 'wow' | 'benilla',
 	/** Benilla's folder, whether it has a program built, and Game › Build Benilla's state (io/game.ts). */
 	benilla: { path: '', built: false, building: false, step: '', error: '' },
-	/** How the game's window opens when Meld starts it (Game › Game Window): '' the game's own setting. */
+	/** How the game's window opens when Meld starts it (Preferences › Game): '' the game's own setting. */
 	gameWindow: '' as '' | 'windowed' | 'fullscreen',
 	gameResolution: '1280x720',
+	/** The local VMaNGOS server's state for the File menu (#857, io/serverMenu.ts), read each time the menu opens; null before. */
+	serverStatus: null as ServerState | null,
+	/** The File menu's server control running now ('' for none). */
+	serverAction: '' as ServerAction | '',
+	/** The external database Meld is connected to for this session (#856, io/external.ts), null for the server folder's own. */
+	externalDb: null as vmangos.ExternalDatabase | null,
+	/** The external database the warning (the externalDb dialog) asks about before connecting; null when none is asked. */
+	externalDbPending: null as vmangos.ExternalDatabase | null,
 	/** The floating quick texture palette (components/TexturePaletteWindow.svelte): the map's textures to paint with. */
 	texturePalette: false,
 	/** The floating History window (components/HistoryWindow.svelte): the undo stack, a click goes to any step. */
 	history: false,
 	/** The floating Scripts window (components/ScriptWindow.svelte, #28, Tools › Scripts…): Lua scripts to write and run on the map. */
 	scripts: false,
+	/** The floating Node Editor (components/NodeEditorWindow.svelte, #30, Tools › Node Editor): graphs of nodes that run as Lua scripts. */
+	nodeEditor: false,
 	/** Bumped whenever the active map's undo stack changes or another map's becomes active, so the History window re-reads it. */
 	historyVersion: 0,
 	/** Bumped when a prefab is saved, so the Prefabs tab reads its folder again. */
@@ -843,92 +717,3 @@ export const ui = $state({
 	/** The game object template the Place tool puts down (see placeCreature). */
 	placeObject: null as vmangos.ObjectTemplate | null,
 })
-
-let hintTimer: ReturnType<typeof setTimeout> | undefined
-/** Show `msg` over the viewport for `timeout` ms. Another call restarts the clock. */
-export function setViewportHint(msg: string, timeout = 1500) {
-	ui.viewportHint = msg
-	ui.viewportHintSeq++
-	clearTimeout(hintTimer)
-	hintTimer = setTimeout(() => (ui.viewportHint = ''), timeout)
-}
-
-let queuedHint: string | null = null
-/**
- * Like `setViewportHint`, for a drag that calls it on every pointer move (#621): the text waits in a
- * plain variable and `publishViewportHint` shows it once a frame.
- */
-export function queueViewportHint(msg: string) {
-	queuedHint = msg
-}
-/** Shows the hint `queueViewportHint` left, if any. The same text again only restarts the fade timer. */
-export function publishViewportHint() {
-	if (queuedHint === null) return
-	const msg = queuedHint
-	queuedHint = null
-	if (msg !== ui.viewportHint) setViewportHint(msg)
-	else {
-		clearTimeout(hintTimer)
-		hintTimer = setTimeout(() => (ui.viewportHint = ''), 1500)
-	}
-}
-
-let statusTimer: ReturnType<typeof setTimeout> | undefined
-/**
- * The Log window's lines (Help › Log…): every status message, the Go side's progress lines (which
- * arrive as status messages) and, with Log file loading on, every file read from the client. The
- * newest is last; at most LOG_LINES are kept.
- */
-export const appLog = $state({ lines: [] as Array<{ time: string; text: string }> })
-const LOG_LINES = 500
-
-export function logLine(text: string) {
-	const d = new Date()
-	const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
-	appLog.lines.push({ time, text })
-	if (appLog.lines.length > LOG_LINES) appLog.lines.splice(0, appLog.lines.length - LOG_LINES)
-	if (logPending) {
-		logPending.push(`${time} ${text}`)
-		logTimer ??= setTimeout(flushLog, LOG_FLUSH_MS)
-	}
-}
-
-/** Lines waiting to go to the session's log file (#319); null until `startLogFile` gives a sink. */
-let logPending: string[] | null = null
-let logSink: ((lines: string[]) => Promise<void>) | null = null
-let logTimer: ReturnType<typeof setTimeout> | undefined
-const LOG_FLUSH_MS = 1000
-
-/** Sends the lines logged since the last flush to the log file's sink, in one call. */
-export function flushLog() {
-	clearTimeout(logTimer)
-	logTimer = undefined
-	if (!logSink || !logPending?.length) return
-	const lines = logPending
-	logPending = []
-	logSink(lines).catch(() => {})
-}
-
-/** Starts writing the Log window's lines to the session's log file (#319), starting with those already logged. */
-export function startLogFile(sink: (lines: string[]) => Promise<void>) {
-	logSink = sink
-	logPending = appLog.lines.map((l) => `${l.time} ${l.text}`)
-	flushLog()
-}
-
-export function clearLog() {
-	appLog.lines = []
-}
-
-/** Logs a file read from the client (its kind, path, time taken and any error) when Log file loading is on. */
-export function logFile(kind: string, path: string, ms: number, err?: unknown) {
-	if (!prefs.logFileLoading) return
-	logLine(err ? `${kind} ${path}: failed after ${Math.round(ms)} ms: ${err instanceof Error ? err.message : err}` : `${kind} ${path} (${Math.round(ms)} ms)`)
-}
-
-export function setStatus(msg: string, timeout = 4000) {
-	if (msg && msg !== 'Ready' && msg !== ui.status) logLine(msg)
-	ui.status = msg
-	clearTimeout(statusTimer)
-	if (timeout > 0) statusTimer = setTimeout(() => (ui.status = 'Ready'), timeout)
-}

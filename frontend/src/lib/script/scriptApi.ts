@@ -7,6 +7,7 @@
 import { LuaFactory, LuaLibraries, type LuaEngine } from 'wasmoon'
 import { PRELUDE } from './prelude'
 import { noiseAlgorithm, noiseGrid, seedOf } from './scriptNoise'
+import { blurImage, resizeImage } from './scriptImage'
 
 /** A model as the script sees it: rotation in degrees (y the yaw, as Noggit Red gives it), position in yards. */
 export interface ScriptModel {
@@ -65,6 +66,8 @@ export interface ScriptHost {
 	chunkClearTextures(c: number): void
 	/** The ground effect ID layer `layer` of chunk `c` grows. */
 	chunkEffect(c: number, layer: number): number
+	/** Sets the ground effect layer `layer` of chunk `c` grows (-1 for none); Meld keeps it for the chunk's tile. */
+	chunkSetEffect(c: number, layer: number, id: number): void
 	chunkSetHole(c: number, hole: boolean): void
 	chunkArea(c: number): number
 	chunkSetArea(c: number, id: number): void
@@ -79,7 +82,23 @@ export interface ScriptHost {
 	setWater(vx: number, vz: number, type: number, height: number): void
 	/** Reads a PNG for `load_png` (#29): the image, or why not. Missing where no files can be read. */
 	loadImage?(path: string): Promise<ScriptImage | string>
+	/** The file functions (#761). Missing where no files can be reached. */
+	files?: ScriptFiles
 }
+
+/**
+ * Files for read_file, path_exists, write_file, append_file and image:save (#761): a path relative to the
+ * scripts folder, or a whole one. Each answers why not as a string. Writes stay in the scripts folder
+ * unless the user's preference lets a script write any file (io/scriptFiles.ts).
+ */
+export interface ScriptFiles {
+	read(path: string): Promise<{ text: string } | string>
+	exists(path: string): Promise<boolean | string>
+	write(path: string, text: string, append: boolean): Promise<true | string>
+	saveImage(path: string, img: ScriptImage): Promise<true | string>
+}
+
+const NO_FILES = 'files can only be reached in the desktop app'
 
 /** How long a script may run before it is stopped, in milliseconds; each brush event gets as long. */
 export const SCRIPT_TIMEOUT = 10_000
@@ -121,6 +140,16 @@ export type TagValue = number | string | boolean
 /** What a brush is told: the click, the hold of each frame after it, and the release. */
 export const BRUSH_EVENTS = ['left_click', 'left_hold', 'left_release', 'right_click', 'right_hold', 'right_release'] as const
 export type BrushEventKind = (typeof BRUSH_EVENTS)[number]
+
+/**
+ * The button a stroke of a brush handling `handles` sends its events as (#762). The right mouse button
+ * moves the camera in Meld, so a left-button stroke stands in for it: when `right` is asked for (the
+ * options bar's Right button), or when the brush handles only right-button events.
+ */
+export function strokeSide(handles: readonly BrushEventKind[], right: boolean): 'left' | 'right' {
+	if (!handles.some((h) => h.startsWith('right_'))) return 'left'
+	return right || !handles.some((h) => h.startsWith('left_')) ? 'right' : 'left'
+}
 
 /** A brush a script made with `brush(name)`: its settings and the events it handles. */
 export interface BrushSpec {
@@ -281,6 +310,7 @@ export class ScriptSession {
 			chunk_remove_texture: (c: number, layer: number) => h().chunkRemoveTexture(c, layer),
 			chunk_clear_textures: (c: number) => h().chunkClearTextures(c),
 			chunk_effect: (c: number, layer: number) => h().chunkEffect(c, layer),
+			chunk_set_effect: (c: number, layer: number, id: number) => h().chunkSetEffect(c, layer, id),
 			chunk_set_hole: (c: number, hole: boolean) => h().chunkSetHole(c, hole),
 			chunk_area: (c: number) => h().chunkArea(c),
 			chunk_set_area: (c: number, id: number) => h().chunkSetArea(c, id),
@@ -383,7 +413,50 @@ export class ScriptSession {
 				d[at + 3] = byte(a)
 				return true
 			},
+			image_fill: (id: number, r: number, g: number, b: number, a: number) => {
+				const img = this.images.get(id)
+				if (!img) return
+				const byte = (v: number) => Math.max(0, Math.min(255, Math.trunc(v * 255)))
+				const px = [byte(r), byte(g), byte(b), byte(a)]
+				for (let i = 0; i < img.data.length; i++) img.data[i] = px[i & 3]
+			},
+			image_blur: (id: number, sigma: number, passes: number) => {
+				const img = this.images.get(id)
+				if (!img) return 'the image was freed'
+				if (passes > 16) return `at most 16 passes, not ${passes}`
+				blurImage(img, Math.min(sigma, 64), passes)
+				return true
+			},
+			image_resize: (id: number, w: number, hh: number) => {
+				const img = this.images.get(id)
+				if (!img) return 'the image was freed'
+				if (!(w > 0 && hh > 0) || w * hh > MAX_IMAGE_PIXELS) return `invalid image size: x=${w} y=${hh}`
+				return this.keepImage(resizeImage(img, w | 0, hh | 0))
+			},
 			image_free: (id: number) => void this.images.delete(id),
+			image_save: async (id: number, path: string) => {
+				const f = h().files
+				const img = this.images.get(id)
+				if (!f) return NO_FILES
+				return img ? f.saveImage(path, img) : 'the image was freed'
+			},
+			// Files (#761): each answers a table, or why not as a string.
+			file_read: async (path: string) => {
+				const f = h().files
+				return f ? f.read(path) : NO_FILES
+			},
+			file_exists: async (path: string) => {
+				const f = h().files
+				if (!f) return NO_FILES
+				const r = await f.exists(path)
+				return typeof r === 'string' ? r : { yes: r }
+			},
+			file_write: async (path: string, text: string, append: boolean) => {
+				const f = h().files
+				if (!f) return NO_FILES
+				const r = await f.write(path, text, !!append)
+				return r === true ? {} : r
+			},
 		}
 	}
 

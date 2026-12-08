@@ -13,7 +13,7 @@ ui.minimap = true
 openWorldView(e, 'Azeroth', { x: 31, y: 48, size: 3 })
 await P.until(() => (editor.worldMap === 'Azeroth' && e.worldTiles()?.size ? true : null), 30000, "Azeroth's world tab and its tile list")
 await P.until(() => (e.worldStats()?.loaded >= 1 ? true : null), 60000, 'the first tile')
-const box = () => document.querySelector('aside[aria-label="Minimap"]')
+const box = () => document.querySelector('[data-ui="MinimapWindow"]')
 const svg = await P.until(() => box()?.querySelector('svg[data-world="Azeroth"]'), 10000, "the world view's minimap")
 const r = {}
 const tiles = e.worldTiles()
@@ -54,10 +54,10 @@ const look = () => {
 }
 const l0 = look()
 r.flew = Math.round(Math.hypot(l0.x - to.x, l0.z - to.z))
-await P.until(() => (!Number.isNaN(e.doc.world.heightAt(to.x, to.z)) ? true : null), 60000, 'the tile clicked on loaded')
+await P.until(() => (!Number.isNaN(e.debug.doc.world.heightAt(to.x, to.z)) ? true : null), 60000, 'the tile clicked on loaded')
 await P.frames(3)
 const l1 = look()
-const ground = e.doc.world.heightAt(to.x, to.z)
+const ground = e.debug.doc.world.heightAt(to.x, to.z)
 r.onGround = +(l1.y - ground).toFixed(2)
 r.across = +Math.hypot(l1.x - to.x, l1.z - to.z).toFixed(2)
 

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"Meld/internal/mpq"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // LiquidTypes lists the client's LiquidType.dbc rows: every liquid it knows, for the Water tool.
@@ -33,7 +33,7 @@ func (a *App) GroundEffects() (*vmangos.GroundEffectTables, error) {
 	if err != nil {
 		return nil, err
 	}
-	return vmangos.LoadGroundEffects(dataDir, cacheDir, func(line string) { runtime.EventsEmit(a.ctx, "effects:log", line) })
+	return vmangos.LoadGroundEffects(dataDir, cacheDir, func(line string) { a.emit("effects:log", line) })
 }
 
 // AddGroundEffect writes a new ground effect (GroundEffectTexture row) growing the given detail models
@@ -206,6 +206,43 @@ func (a *App) SaveLights(edit vmangos.LightsEdit) (string, error) {
 	return a.installClientFiles(dataDir, files)
 }
 
+var lightsFilters = []fileFilter{{DisplayName: "Meld lights (*.json)", Pattern: "*.json"}}
+
+// ExportLights asks where to save a lights file of the light editor's lights and their params (#945) and
+// writes it there. Returns the path, or "" if cancelled.
+func (a *App) ExportLights(edit vmangos.LightsEdit, suggested string) (string, error) {
+	b, err := vmangos.MarshalLightsFile(edit)
+	if err != nil {
+		return "", err
+	}
+	if suggested == "" {
+		suggested = "lights"
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Lights", DefaultFilename: suggested + ".json", Filters: lightsFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, b, 0o644)
+}
+
+// ImportLights asks for a lights file and reads it, for the light editor to load as unsaved changes;
+// nothing is written to the client. Returns nil if cancelled.
+func (a *App) ImportLights() (*vmangos.LightsEdit, error) {
+	path, err := a.openFile(dialogOptions{Title: "Import Lights", Filters: lightsFilters})
+	if err != nil || path == "" {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	e, err := vmangos.ParseLightsFile(b)
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
 // LoadingScreens lists the client's loading screens, which a map made for the client may show.
 func (a *App) LoadingScreens() ([]vmangos.LoadingScreen, error) {
 	dataDir, err := a.clientDataDir()
@@ -287,7 +324,7 @@ func (a *App) ZoneWeather() (ZoneWeatherList, error) {
 	a.cfgMu.Lock()
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
-	if server == "" {
+	if !hasDB(server) {
 		return ZoneWeatherList{}, nil
 	}
 	zones, err := vmangos.ReadWeather(server)
@@ -313,6 +350,12 @@ func afterDatabase(what string, err error) error {
 // from, with the zones' weather into game_weather. Nothing is closed or restarted (#661): the server
 // reads area_template only at its start, so the result says when to restart it.
 func (a *App) SaveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather) (AreaSaveResult, error) {
+	return a.saveAreas(rows, weather, nil)
+}
+
+// saveAreas is SaveAreas with other client tables (files: an import's sound and light tables, #997)
+// written into the patch with AreaTable.dbc.
+func (a *App) saveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather, files []mpq.File) (AreaSaveResult, error) {
 	var res AreaSaveResult
 	// Before anything is read: the throwaway client's server tables are the real ones (#383).
 	server, err := a.optionalServerForWrite()
@@ -335,18 +378,24 @@ func (a *App) SaveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather) (
 	if err != nil {
 		return res, err
 	}
-	if server == "" && len(weather) > 0 {
+	if !hasDB(server) && len(weather) > 0 {
 		return res, errors.New("the weather is the server's: set the VMaNGOS server folder first")
 	}
-	if server != "" {
+	if hasDB(server) {
 		if err := a.applySQL(server, vmangos.AreaSQL(rows)+weatherSQL); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
 		res.Server = true
 		res.Restart = len(rows) > 0 && a.worldRunning()
+		if len(weather) > 0 {
+			a.reloadWorld("SaveWeather")
+		}
 	}
 	if len(rows) > 0 && !bytes.Equal(out, dbc) {
-		if res.Patch, res.Waiting, err = a.installClient(dataDir, []mpq.File{{Name: vmangos.AreaTablePath, Data: out}}, nil); err != nil {
+		files = append([]mpq.File{{Name: vmangos.AreaTablePath, Data: out}}, files...)
+	}
+	if len(files) > 0 {
+		if res.Patch, res.Waiting, err = a.installClient(dataDir, files, nil); err != nil {
 			if res.Server {
 				err = afterDatabase("the zones are", err)
 			}
@@ -354,6 +403,143 @@ func (a *App) SaveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather) (
 		}
 	}
 	return res, nil
+}
+
+// ExportAreas asks where to save an SQL script of a map's zones and writes it there (#942): the areas
+// of ids (all of the map's when empty) as the client has them, and with a server folder set their
+// zones' weather. Returns the path, or "" if cancelled.
+func (a *App) ExportAreas(mapID uint32, ids []uint32, suggested string) (string, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return "", err
+	}
+	dbc, err := vmangos.LoadAreaTable(dataDir)
+	if err != nil {
+		return "", err
+	}
+	all, err := vmangos.ReadAreaRows(dbc, mapID)
+	if err != nil {
+		return "", err
+	}
+	rows := all
+	if len(ids) > 0 {
+		want := map[uint32]bool{}
+		for _, id := range ids {
+			want[id] = true
+		}
+		rows = nil
+		for _, r := range all {
+			if want[r.ID] {
+				rows = append(rows, r)
+			}
+		}
+	}
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	var weather []vmangos.ZoneWeather
+	if hasDB(server) {
+		if weather, err = vmangos.ReadWeather(server); err != nil {
+			return "", fmt.Errorf("the server's weather: %w", err)
+		}
+	}
+	mapName := ""
+	if maps, err := vmangos.LoadMapEntries(dataDir); err == nil {
+		for _, m := range maps {
+			if m.ID == mapID {
+				mapName = m.Name
+			}
+		}
+	}
+	// The areas' music, ambience and light rows travel with them (#997); without the tables, the IDs alone.
+	looks, closeLooks, err := vmangos.LoadAreaLooks(dataDir)
+	if err == nil {
+		defer closeLooks()
+	}
+	script, err := vmangos.AreaScript(rows, weather, hasDB(server), mapName, looks, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if suggested == "" {
+		suggested = "zones"
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Zones", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenAreasDialog asks for an SQL script of zones to import. Returns "" if cancelled.
+func (a *App) OpenAreasDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Zones", Filters: sqlFilters})
+}
+
+// planAreaImport reads the zones script at path and plans its import into the client and, when
+// server has a database, the server.
+func (a *App) planAreaImport(server, path string) (vmangos.AreaImport, []vmangos.AreaRow, []vmangos.ZoneWeather, []mpq.File, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return vmangos.AreaImport{}, nil, nil, nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.AreaImport{}, nil, nil, nil, err
+	}
+	dbc, err := vmangos.LoadAreaTable(dataDir)
+	if err != nil {
+		return vmangos.AreaImport{}, nil, nil, nil, err
+	}
+	looks, closeLooks, err := vmangos.LoadAreaLooks(dataDir)
+	if err != nil {
+		return vmangos.AreaImport{}, nil, nil, nil, err
+	}
+	defer closeLooks()
+	return vmangos.PlanAreaImport(dbc, string(b), vmangos.LoadAreaRefs(dataDir), looks, hasDB(server))
+}
+
+// PlanAreaImport says what importing the zones of the SQL script at path would write: which areas
+// are new and which replace one of this client's, the exploration bits that move, the weather, and
+// the maps, zones, sounds and lights this client lacks.
+func (a *App) PlanAreaImport(path string) (vmangos.AreaImport, error) {
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	plan, _, _, _, err := a.planAreaImport(server, path)
+	return plan, err
+}
+
+// AreaImportResult is what ImportAreas wrote: Save's result (AreaSaveResult's fields), and how many
+// areas on which maps.
+type AreaImportResult struct {
+	Patch   string   `json:"patch"`
+	Server  bool     `json:"server"`
+	Waiting bool     `json:"waiting"`
+	Restart bool     `json:"restart"`
+	Areas   int      `json:"areas"`
+	Maps    []uint32 `json:"maps"`
+	Weather int      `json:"weather"`
+}
+
+// ImportAreas writes the zones of the SQL script at path as Save writes the dialog's (SaveAreas): the
+// areas into the client's AreaTable.dbc and the server's area_template, and their zones' weather into
+// game_weather, with the music, ambience and light rows the script carries that this client lacks
+// added to its tables (#997). Nothing is written while the plan refuses the script.
+func (a *App) ImportAreas(path string) (AreaImportResult, error) {
+	// Before anything is read: the throwaway client's server tables are the real ones (#383).
+	server, err := a.optionalServerForWrite()
+	if err != nil {
+		return AreaImportResult{}, err
+	}
+	plan, rows, weather, files, err := a.planAreaImport(server, path)
+	if err != nil {
+		return AreaImportResult{}, err
+	}
+	if len(plan.Refused) > 0 {
+		return AreaImportResult{}, fmt.Errorf("the zones are not imported: %s", strings.Join(plan.Refused, "; "))
+	}
+	res, err := a.saveAreas(rows, weather, files)
+	return AreaImportResult{Patch: res.Patch, Server: res.Server, Waiting: res.Waiting, Restart: res.Restart, Areas: len(rows), Maps: plan.Maps, Weather: len(weather)}, err
 }
 
 // AreaTriggerList is a map's area triggers with the server's names and teleports, and the ID a new
@@ -382,7 +568,7 @@ func (a *App) AreaTriggers(mapID uint32) (AreaTriggerList, error) {
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
 	var top uint32
-	if server != "" {
+	if hasDB(server) {
 		if top, err = vmangos.TriggerExtras(server, res.Triggers); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -415,7 +601,7 @@ func (a *App) SaveAreaTriggers(rows []vmangos.AreaTrigger, remove []uint32) (Are
 	if err != nil {
 		return res, err
 	}
-	if server != "" {
+	if hasDB(server) {
 		if err := a.applySQL(server, vmangos.AreaTriggerSQL(rows, remove)); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -431,6 +617,155 @@ func (a *App) SaveAreaTriggers(rows []vmangos.AreaTrigger, remove []uint32) (Are
 		}
 	}
 	return res, nil
+}
+
+// ExportAreaTriggers asks where to save an SQL script of a map's area triggers and writes it there
+// (#943): the triggers of ids (all of the map's when empty) as the client has them, and with a server
+// folder set their names and teleports. Returns the path, or "" if cancelled.
+func (a *App) ExportAreaTriggers(mapID uint32, ids []uint32, suggested string) (string, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return "", err
+	}
+	dbc, err := vmangos.LoadAreaTriggerTable(dataDir)
+	if err != nil {
+		return "", err
+	}
+	all, err := vmangos.ReadAreaTriggers(dbc, mapID)
+	if err != nil {
+		return "", err
+	}
+	rows := all
+	if len(ids) > 0 {
+		want := map[uint32]bool{}
+		for _, id := range ids {
+			want[id] = true
+		}
+		rows = nil
+		for _, r := range all {
+			if want[r.ID] {
+				rows = append(rows, r)
+			}
+		}
+	}
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	if hasDB(server) && len(rows) > 0 {
+		if _, err := vmangos.TriggerExtras(server, rows); err != nil {
+			return "", fmt.Errorf("world database: %w", err)
+		}
+	}
+	mapName := ""
+	if maps, err := vmangos.LoadMapEntries(dataDir); err == nil {
+		for _, m := range maps {
+			if m.ID == mapID {
+				mapName = m.Name
+			}
+		}
+	}
+	script, err := vmangos.TriggerScript(rows, hasDB(server), mapName, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if suggested == "" {
+		suggested = "portals"
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Area Triggers", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenAreaTriggersDialog asks for an SQL script of area triggers to import. Returns "" if cancelled.
+func (a *App) OpenAreaTriggersDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Area Triggers", Filters: sqlFilters})
+}
+
+// planTriggerImport reads the area triggers script at path and plans its import into the client and,
+// when server has a database, the server.
+func (a *App) planTriggerImport(server, path string) (vmangos.TriggerImport, []vmangos.AreaTrigger, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return vmangos.TriggerImport{}, nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.TriggerImport{}, nil, err
+	}
+	dbc, err := vmangos.LoadAreaTriggerTable(dataDir)
+	if err != nil {
+		return vmangos.TriggerImport{}, nil, err
+	}
+	var maps map[uint32]bool
+	if entries, err := vmangos.LoadMapEntries(dataDir); err == nil {
+		maps = make(map[uint32]bool, len(entries))
+		for _, m := range entries {
+			maps[m.ID] = true
+		}
+	}
+	var lookup func([]uint32) (map[uint32]vmangos.AreaTrigger, error)
+	if hasDB(server) {
+		lookup = func(ids []uint32) (map[uint32]vmangos.AreaTrigger, error) {
+			rows := make([]vmangos.AreaTrigger, len(ids))
+			for i, id := range ids {
+				rows[i].ID = id
+			}
+			if _, err := vmangos.TriggerExtras(server, rows); err != nil {
+				return nil, err
+			}
+			out := make(map[uint32]vmangos.AreaTrigger, len(rows))
+			for _, r := range rows {
+				out[r.ID] = r
+			}
+			return out, nil
+		}
+	}
+	return vmangos.PlanTriggerImport(dbc, string(b), maps, lookup)
+}
+
+// PlanAreaTriggerImport says what importing the area triggers of the SQL script at path would write:
+// which triggers are new and which replace one of this client's, their names and teleports, and the
+// maps this client lacks.
+func (a *App) PlanAreaTriggerImport(path string) (vmangos.TriggerImport, error) {
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	plan, _, err := a.planTriggerImport(server, path)
+	return plan, err
+}
+
+// AreaTriggerImportResult is what ImportAreaTriggers wrote: Save's result (AreaSaveResult's fields),
+// and how many triggers on which maps.
+type AreaTriggerImportResult struct {
+	Patch     string   `json:"patch"`
+	Server    bool     `json:"server"`
+	Waiting   bool     `json:"waiting"`
+	Restart   bool     `json:"restart"`
+	Triggers  int      `json:"triggers"`
+	Teleports int      `json:"teleports"`
+	Maps      []uint32 `json:"maps"`
+}
+
+// ImportAreaTriggers writes the area triggers of the SQL script at path as Save writes the dialog's
+// (SaveAreaTriggers): into the client's AreaTrigger.dbc and the server's areatrigger_template and
+// areatrigger_teleport. Nothing is written while the plan refuses the script.
+func (a *App) ImportAreaTriggers(path string) (AreaTriggerImportResult, error) {
+	// Before anything is read: the throwaway client's server tables are the real ones (#383).
+	server, err := a.optionalServerForWrite()
+	if err != nil {
+		return AreaTriggerImportResult{}, err
+	}
+	plan, rows, err := a.planTriggerImport(server, path)
+	if err != nil {
+		return AreaTriggerImportResult{}, err
+	}
+	if len(plan.Refused) > 0 {
+		return AreaTriggerImportResult{}, fmt.Errorf("the area triggers are not imported: %s", strings.Join(plan.Refused, "; "))
+	}
+	res, err := a.SaveAreaTriggers(rows, nil)
+	return AreaTriggerImportResult{Patch: res.Patch, Server: res.Server, Waiting: res.Waiting, Restart: res.Restart, Triggers: len(rows), Teleports: plan.Teleports, Maps: plan.Maps}, err
 }
 
 // TaxiNetwork lists map mapID's flight stops and the routes from or to them from the client's taxi
@@ -449,12 +784,27 @@ func (a *App) TaxiNetwork(mapID uint32) (vmangos.TaxiNetwork, error) {
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
 	var top uint32
-	if server != "" {
+	if hasDB(server) {
 		if top, err = vmangos.ServerTaxiMax(server); err != nil {
 			return vmangos.TaxiNetwork{}, fmt.Errorf("world database: %w", err)
 		}
 	}
 	return vmangos.ReadTaxiNetwork(tt, mapID, top)
+}
+
+// Transports lists the boats and zeppelins whose route has a leg on map mapID (#954): the world
+// database's type 15 game objects and `transports` rows, with the legs of their taxi paths from the
+// client's tables and their models, for World › Transports and Show › Transports. Read only.
+func (a *App) Transports(mapID uint32) ([]vmangos.Transport, error) {
+	server, dataDir, err := a.serverAndData()
+	if err != nil {
+		return nil, err
+	}
+	tt, err := vmangos.LoadTaxiTables(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return vmangos.ReadTransports(server, dataDir, tt, mapID)
 }
 
 // SaveTaxi writes the Flight Paths window's changed and removed stops and routes into the client's
@@ -463,6 +813,11 @@ func (a *App) TaxiNetwork(mapID uint32) (vmangos.TaxiNetwork, error) {
 // or restarted (#661): the result says when the world server needs a restart for the new routes.
 func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 	var res AreaSaveResult
+	if externalOn() && (len(edit.Routes) > 0 || len(edit.RemoveRoutes) > 0) {
+		// The routes are the server's data files (InstallServerTaxi), which an external server's
+		// folder doesn't take (#856): refused before anything is read or written.
+		return res, errExternalRoutes
+	}
 	// Before anything is read: the throwaway client's server tables are the real ones (#383).
 	server, err := a.optionalServerForWrite()
 	if err != nil {
@@ -480,7 +835,7 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 	if err != nil {
 		return res, err
 	}
-	if server != "" {
+	if hasDB(server) {
 		if err := a.applySQL(server, vmangos.TaxiSQL(edit.Nodes, edit.RemoveNodes, edit.RemoveRoutes)); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -499,7 +854,8 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 	tablesTried := false
 	serverTables := func() error {
 		tablesTried = true
-		if server == "" {
+		if server == "" || externalOn() {
+			res.Server = hasDB(server)
 			return nil
 		}
 		if _, err := vmangos.InstallServerTaxi(server, out); err != nil {
@@ -517,8 +873,143 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 		return res, serverTables()
 	}
 	res.Patch, res.Waiting, err = a.installClient(dataDir, files, serverTables)
-	if err != nil && server != "" && !tablesTried {
+	if err != nil && hasDB(server) && !tablesTried {
 		err = afterDatabase("the flight stops are", err)
 	}
 	return res, err
+}
+
+// ExportTaxi asks where to save an SQL script of a map's flight paths and writes it there (#944): the
+// stops of stops (all of the map's when empty) and the routes from or to them, as the client has
+// them. Returns the path, or "" if cancelled.
+func (a *App) ExportTaxi(mapID uint32, stops []uint32, suggested string) (string, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return "", err
+	}
+	tt, err := vmangos.LoadTaxiTables(dataDir)
+	if err != nil {
+		return "", err
+	}
+	net, err := vmangos.ReadTaxiNetwork(tt, mapID, 0)
+	if err != nil {
+		return "", err
+	}
+	nodes, routes := net.Nodes, net.Routes
+	if len(stops) > 0 {
+		want := map[uint32]bool{}
+		for _, id := range stops {
+			want[id] = true
+		}
+		nodes, routes = nil, nil
+		for _, n := range net.Nodes {
+			if want[n.ID] {
+				nodes = append(nodes, n)
+			}
+		}
+		for _, r := range net.Routes {
+			if want[r.From] || want[r.To] {
+				routes = append(routes, r)
+			}
+		}
+	}
+	mapName := ""
+	if maps, err := vmangos.LoadMapEntries(dataDir); err == nil {
+		for _, m := range maps {
+			if m.ID == mapID {
+				mapName = m.Name
+			}
+		}
+	}
+	script, err := vmangos.TaxiScript(nodes, routes, mapName, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if suggested == "" {
+		suggested = "flight paths"
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Flight Paths", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenTaxiDialog asks for an SQL script of flight paths to import. Returns "" if cancelled.
+func (a *App) OpenTaxiDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Flight Paths", Filters: sqlFilters})
+}
+
+// planTaxiImport reads the flight paths script at path and plans its import into the client and,
+// when server is set, the server.
+func (a *App) planTaxiImport(server, path string) (vmangos.TaxiImport, vmangos.TaxiEdit, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return vmangos.TaxiImport{}, vmangos.TaxiEdit{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.TaxiImport{}, vmangos.TaxiEdit{}, err
+	}
+	tt, err := vmangos.LoadTaxiTables(dataDir)
+	if err != nil {
+		return vmangos.TaxiImport{}, vmangos.TaxiEdit{}, err
+	}
+	var maps map[uint32]bool
+	if entries, err := vmangos.LoadMapEntries(dataDir); err == nil {
+		maps = make(map[uint32]bool, len(entries))
+		for _, m := range entries {
+			maps[m.ID] = true
+		}
+	}
+	plan, edit, err := vmangos.PlanTaxiImport(tt, string(b), maps, hasDB(server))
+	if err == nil && externalOn() && (len(edit.Routes) > 0 || len(edit.RemoveRoutes) > 0) {
+		plan.Refused = append(plan.Refused, errExternalRoutes.Error())
+	}
+	return plan, edit, err
+}
+
+// PlanTaxiImport says what importing the flight paths of the SQL script at path would write: which
+// stops and routes are new, which replace one of this client's or are its already, the routes taken
+// out for flying the same way, and the maps this client lacks.
+func (a *App) PlanTaxiImport(path string) (vmangos.TaxiImport, error) {
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	plan, _, err := a.planTaxiImport(server, path)
+	return plan, err
+}
+
+// TaxiImportResult is what ImportTaxi wrote: Save's result (AreaSaveResult's fields), how many stops
+// and routes (those unchanged left out), how many of the client's routes were taken out, and on
+// which maps.
+type TaxiImportResult struct {
+	Patch   string   `json:"patch"`
+	Server  bool     `json:"server"`
+	Waiting bool     `json:"waiting"`
+	Restart bool     `json:"restart"`
+	Stops   int      `json:"stops"`
+	Routes  int      `json:"routes"`
+	Removed int      `json:"removed"`
+	Maps    []uint32 `json:"maps"`
+}
+
+// ImportTaxi writes the flight paths of the SQL script at path as Save writes the window's (SaveTaxi):
+// into the client's taxi tables, the world database's taxi_nodes and the server's route tables, which
+// the world server reads at its start. Nothing is written while the plan refuses the script.
+func (a *App) ImportTaxi(path string) (TaxiImportResult, error) {
+	// Before anything is read: the throwaway client's server tables are the real ones (#383).
+	server, err := a.optionalServerForWrite()
+	if err != nil {
+		return TaxiImportResult{}, err
+	}
+	plan, edit, err := a.planTaxiImport(server, path)
+	if err != nil {
+		return TaxiImportResult{}, err
+	}
+	if len(plan.Refused) > 0 {
+		return TaxiImportResult{}, fmt.Errorf("the flight paths are not imported: %s", strings.Join(plan.Refused, "; "))
+	}
+	res, err := a.SaveTaxi(edit)
+	return TaxiImportResult{Patch: res.Patch, Server: res.Server, Waiting: res.Waiting, Restart: res.Restart, Stops: len(edit.Nodes), Routes: len(edit.Routes), Removed: len(edit.RemoveRoutes), Maps: plan.Maps}, err
 }

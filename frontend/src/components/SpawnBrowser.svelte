@@ -1,6 +1,6 @@
 <script lang="ts" module>
-	import { ListCreatureTemplates, ListObjectTemplates } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { ListCreatureTemplates, ListObjectTemplates } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
 	import { spawnType, creatureTypeName, objectTypeName, rankName } from '../lib/world/spawnInfo'
 
 	let creatureRevision = $state(0)
@@ -58,7 +58,9 @@
 	import PaletteTile from './PaletteTile.svelte'
 	import VirtualGrid from './VirtualGrid.svelte'
 	import { gridCols, gridWindow, rowTop } from '../lib/ui/virtualGrid'
-	import { editor, prefs, setStatus, ui } from '../lib/state/editor.svelte'
+	import { docs, editor, prefs, setStatus, ui } from '../lib/state/editor.svelte'
+	import { isGuestMap } from '../lib/session/shared.svelte'
+	import { templatesOf } from '../lib/session/spawnTemplates'
 	import { entryFrom } from '../lib/tools/spawnBrush'
 	import type { SearchItem } from '../lib/wow/search'
 	import { onDestroy, tick, untrack } from 'svelte'
@@ -84,9 +86,20 @@
 	let objects = $state<vmangos.ObjectTemplate[]>([])
 	let error = $state('')
 	let loading = $state(true)
+	/**
+	 * On a guest's session map (#1050) the tabs list the templates its rows use, which the guest places
+	 * copies of: a guest needs no world database of its own, and the host's may not hold another's.
+	 */
+	const guest = $derived(isGuestMap(docs.active) ? templatesOf(editor.spawns) : null)
 	$effect(() => {
 		if (kind !== 'object') void creatureRevision
+		if (guest) {
+			loading = false
+			error = ''
+			return
+		}
 		loading = true
+		error = ''
 		const p = kind === 'object' ? loadObjectTemplates().then((o) => (objects = o)) : loadCreatureTemplates().then((c) => (creatures = c))
 		p.catch((err) => (error = String(err))).finally(() => (loading = false))
 	})
@@ -108,7 +121,7 @@
 
 	const all = $derived.by((): Tile[] => {
 		if (kind === 'object') {
-			return objects
+			return (guest?.objects ?? objects)
 				.filter((t) => t.model)
 				.map((t) => ({
 					key: objectKey(t),
@@ -123,7 +136,7 @@
 				}))
 		}
 		const npc = kind === 'npc'
-		return creatures
+		return (guest?.creatures ?? creatures)
 			.filter((t) => t.model && (t.npcFlags !== 0) === npc)
 			.map((t) => ({
 				key: creatureKey(t),
@@ -191,6 +204,11 @@
 		if (editor.tool !== 'place') editor.tool = 'place'
 	}
 
+	/** Opens the creature or game object editor on the template itself (key null), not on a spawn (#848). */
+	function editTemplate(entry: number) {
+		if (kind === 'object') ui.objectEditor = { key: null, entry }
+		else ui.creatureEditor = { key: null, entry }
+	}
 	const asItem = (t: Tile): SearchItem => ({ kind: 'm2', key: t.thumb, path: t.path, name: t.name, category: t.category, zone: t.sub || (t.creature ? `Level ${t.badge}` : ''), tokens: [], nameTokens: [], text: '' })
 
 	// The grid renders only the rows in view.
@@ -279,7 +297,7 @@
 			{:else if loading}
 				<p class="hint">Reading the world database…</p>
 			{:else if !items.length}
-				<p class="hint">Nothing matches.</p>
+				<p class="hint">{guest && !all.length ? `No ${kind === 'object' ? 'game objects' : kind === 'npc' ? 'NPCs' : 'creatures'} are on the session's map yet: a guest places what the host's spawns use.` : 'Nothing matches.'}</p>
 			{:else}
 				<VirtualGrid {items} {win} {cols} {tile} gap={GAP} {rowH} key={(t) => t.key}>
 					{#snippet cell(t: Tile)}
@@ -293,7 +311,8 @@
 							active={t.key === activeKey}
 							onclick={() => pick(t)}
 							onhover={(on) => on && onhover(asItem(t))}
-							onmenu={(e) => openIdMenu(e, { ids: [idOf(kind === 'object' ? 'object' : 'creature', t.entry)], name: t.name })}
+							onmenu={(e) =>
+								openIdMenu(e, { ids: [idOf(kind === 'object' ? 'object' : 'creature', t.entry)], name: t.name }, [{ label: kind === 'object' ? 'Edit game object…' : 'Edit creature…', run: () => editTemplate(t.entry) }])}
 						/>
 					{/snippet}
 				</VirtualGrid>

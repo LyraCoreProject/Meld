@@ -1,8 +1,8 @@
 // Run with: bun test tests/vmangosExport.test.ts
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { NO_TEXTURE, SLOTS, SPLAT_PER_CELL } from '../src/lib/terrain/chunkPaint.ts'
-import { mapToTiles, toBase64, TILE_CELLS, type ExportInput } from '../src/lib/io/vmangosExport.ts'
+import { mapToTiles, TILE_CELLS, type ExportInput } from '../src/lib/io/vmangosExport.ts'
 import { base64ToFloats } from '../src/lib/io/base64.ts'
 
 const CELL = 1600 / 3 / 128
@@ -95,11 +95,6 @@ test("a model goes to the tile it stands in, in that tile's own coordinates", ()
 	assert.equal(out.outside, 1)
 })
 
-test('base64 of bytes round-trips', () => {
-	const bytes = Uint8Array.from({ length: 70000 }, (_, i) => i * 7)
-	assert.deepEqual(Buffer.from(toBase64(bytes), 'base64'), Buffer.from(bytes))
-})
-
 test('the no-doodad cells go out per chunk as row bits, and only for chunks that have any', () => {
 	const size = 128
 	const noEffect = new Uint8Array(size * size)
@@ -111,4 +106,14 @@ test('the no-doodad cells go out per chunk as row bits, and only for chunks that
 	const second = tiles[0].Paint.find((p) => p.Chunk === 1)!
 	assert.deepEqual(second.NoEffect, [0, 2, 0, 0, 0, 0, 0, 0])
 	assert.equal(tiles[0].Paint.find((p) => p.Chunk === 2)!.NoEffect, undefined)
+})
+
+test("a texture with no effect chosen by the map is marked to keep each client chunk's own (#1033)", () => {
+	const inp = input(128, { effects: [5, 6, 7], ownEffect: (tex, gx) => !(tex === 0 && gx === 1) })
+	const paint = mapToTiles(inp).tiles[0].Paint
+	assert.deepEqual(paint[0].Effects, [5])
+	assert.deepEqual(paint[0].OwnEffects, [true])
+	// Chosen for the chunk: nothing to keep, so no flags at all.
+	assert.equal(paint[1].OwnEffects, undefined)
+	assert.equal(mapToTiles(input(128)).tiles[0].Paint[0].OwnEffects, undefined)
 })

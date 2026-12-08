@@ -1,11 +1,11 @@
 package vmangos
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"Meld/internal/testclient"
-	"Meld/internal/wow"
 )
 
 func TestVendorSQLNumbersSlotsAndRefusesDuplicates(t *testing.T) {
@@ -65,43 +65,6 @@ func TestReadKeyedRow(t *testing.T) {
 	}
 }
 
-// TestItemIconsFromClient checks the field layout against the client's own ItemDisplayInfo.dbc:
-// the Battleworn Hammer's display (8690) names an icon, and a display the client lacks is left out.
-// It needs WOW_DIR set.
-func TestItemIconsFromClient(t *testing.T) {
-	dir := testclient.DataDir(t)
-	dataDir, err := wow.ResolveDataDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	icons, err := ItemIcons(dataDir, []int{8690, 99999999})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(icons) != 1 || !strings.HasPrefix(strings.ToLower(icons[8690]), "inv_") {
-		t.Fatalf("icons %v", icons)
-	}
-	t.Logf("display 8690: %s", icons[8690])
-}
-
-// TestSpellTextsFromClient checks Spell.dbc's field layout against the client's own text: spell 433
-// (the Tough Hunk of Bread's) restores health over its duration. It needs WOW_DIR set.
-func TestSpellTextsFromClient(t *testing.T) {
-	dir := testclient.DataDir(t)
-	dataDir, err := wow.ResolveDataDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	texts, err := SpellTexts(dataDir, []int{433, 7597, 99999999})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("433: %q  7597: %q", texts[433], texts[7597])
-	if len(texts) < 1 || strings.Contains(texts[433], "$") || !strings.Contains(texts[433], "Restores 61 health over 18 sec") {
-		t.Fatalf("texts %v", texts)
-	}
-}
-
 // TestItemOrder checks the Item Editor's sort keys: each maps to its column, descending adds
 // DESC to the key only, ties break by name and entry, and an unknown key falls back to the name.
 func TestItemOrder(t *testing.T) {
@@ -116,6 +79,7 @@ func TestItemOrder(t *testing.T) {
 		{"quality", true, "i.quality DESC, i.name, i.entry"},
 		{"itemLevel", false, "i.item_level, i.name, i.entry"},
 		{"requiredLevel", true, "i.required_level DESC, i.name, i.entry"},
+		{"dps", true, itemDPS + " DESC, i.name, i.entry"},
 		{"1; DROP TABLE item_template", false, "i.name, i.entry"},
 	} {
 		if got := itemOrder(c.sort, c.desc); got != c.want {
@@ -124,11 +88,30 @@ func TestItemOrder(t *testing.T) {
 	}
 }
 
+// TestSearchItemsSQL checks the Item Editor's query (#966): the text matches the name (and the
+// entry when it is a number), a patch narrows it to the items whose first row is that patch, an
+// empty text with a patch matches every item of it, and the DPS is a weapon's only.
+func TestSearchItemsSQL(t *testing.T) {
+	q := searchItemsSQL("sword", "dps", true, AnyPatch, 100)
+	if !strings.Contains(q, "WHERE i.name LIKE '%sword%' ORDER BY "+itemDPS+" DESC") || strings.Contains(q, "n.first =") || !strings.HasSuffix(q, "LIMIT 100") {
+		t.Errorf("any patch: %s", q)
+	}
+	if !strings.Contains(q, "MIN(patch) AS first") || !strings.Contains(q, "i.class = 2 AND i.delay > 0") {
+		t.Errorf("first patch or DPS: %s", q)
+	}
+	if q := searchItemsSQL("25", "name", false, 3, 100); !strings.Contains(q, "WHERE (i.name LIKE '%25%' OR i.entry = 25) AND n.first = 3 ORDER BY") {
+		t.Errorf("patch 3: %s", q)
+	}
+	if q := searchItemsSQL("", "name", false, 0, 100); !strings.Contains(q, "WHERE n.first = 0 ORDER BY") {
+		t.Errorf("patch alone: %s", q)
+	}
+}
+
 // TestSearchItemsSortedFromDatabase checks the order of a broad search in the world database: by
 // item level descending the levels never rise, and the first is at least the name order's highest.
 func TestSearchItemsSortedFromDatabase(t *testing.T) {
 	server := testclient.ServerDir(t)
-	byLevel, err := SearchItemsSorted(server, "sword", "itemLevel", true, 100)
+	byLevel, err := SearchItemsSorted(server, "sword", "itemLevel", true, AnyPatch, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,4 +133,52 @@ func TestSearchItemsSortedFromDatabase(t *testing.T) {
 		}
 	}
 	t.Logf("highest sword: %s, level %d", byLevel[0].Name, byLevel[0].ItemLevel)
+}
+
+// TestSearchItemsByPatchAndDPSFromDatabase checks the patch filter and the DPS order (#966): swords
+// by DPS high to low never rise, the first is a weapon with a DPS, and a patch's items (with no
+// text) all have that patch as their first row.
+func TestSearchItemsByPatchAndDPSFromDatabase(t *testing.T) {
+	server := testclient.ServerDir(t)
+	byDPS, err := SearchItemsSorted(server, "sword", "dps", true, AnyPatch, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byDPS) < 10 || byDPS[0].DPS <= 0 {
+		t.Fatalf("%d swords, the first %+v", len(byDPS), byDPS)
+	}
+	for i := 1; i < len(byDPS); i++ {
+		if byDPS[i].DPS > byDPS[i-1].DPS {
+			t.Fatalf("item %d (%.1f DPS) after %d (%.1f DPS)", byDPS[i].Entry, byDPS[i].DPS, byDPS[i-1].Entry, byDPS[i-1].DPS)
+		}
+	}
+	patches, err := ItemPatches(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(patches) < 2 {
+		t.Fatalf("patches %v", patches)
+	}
+	last := patches[len(patches)-1]
+	items, err := SearchItemsSorted(server, "", "name", false, last, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) == 0 {
+		t.Fatalf("no item of patch %d", last)
+	}
+	db, err := worldDatabase(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items[:min(len(items), 5)] {
+		raw, err := runSQL(db, fmt.Sprintf("SELECT MIN(patch) FROM item_template WHERE entry = %d", it.Entry))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := batchRows(raw, 1); len(rows) != 1 || rows[0].num(0) != last {
+			t.Fatalf("item %d (%s) is not first in patch %d: %q", it.Entry, it.Name, last, raw)
+		}
+	}
+	t.Logf("best sword: %s, %.1f DPS; patches %v; %d items new in patch %d", byDPS[0].Name, byDPS[0].DPS, patches, len(items), last)
 }

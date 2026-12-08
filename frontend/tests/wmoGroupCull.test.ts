@@ -1,8 +1,8 @@
 // Run with: bun test tests/wmoGroupCull.test.ts
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { WmoGroupCull } from '../src/lib/world/wmoGroupCull.ts'
+import { WmoGroupCull, useViewGroups } from '../src/lib/world/wmoGroupCull.ts'
 import { buildBoundsTree } from '../src/lib/world/bvh.ts'
 
 /**
@@ -108,6 +108,51 @@ test('only the culled camera draws the view half, and the group is put back afte
 	assert.equal(c.geometry.userData.drawnIndexCount, 18)
 })
 
+test('a material with nothing in view gets a negative count, so three skips its draw call (#934)', () => {
+	const c = WmoGroupCull.of(model(), 0, 2)!
+	const { cam, f } = view(90, 110)
+	c.update(cam, f, identity)
+	assert.deepEqual(groupsIn(c, c.viewRange(0)), [0, 2], 'group 2 (x 100) and the loose triangle')
+	assert.equal(c.viewRange(1).count, 0, 'none of the second material in view')
+	assert.equal(c.geometry.userData.drawnCalls, 1, 'the performance overlay counts one call')
+	const grp = c.geometry.groups[1]
+	c.before(cam, grp)
+	assert.equal(grp.count, -1)
+	c.after(cam, grp)
+	assert.deepEqual({ start: grp.start, count: grp.count }, c.fullRange(1), 'put back after')
+	c.update(null, f, identity)
+	assert.equal(c.geometry.userData.drawnCalls, 2, 'every material again with the cull stopped')
+})
+
+test('during the scene draw the twin lists only its materials in view, and all of them after (#935)', () => {
+	const c = WmoGroupCull.of(model(), 0, 2)!
+	const { cam, f } = view(90, 110)
+	c.update(cam, f, identity)
+	const all = c.geometry.groups.slice()
+	useViewGroups(true)
+	assert.deepEqual(c.geometry.groups, [all[0]], 'the second material, with nothing in view, is left out')
+	assert.equal(c.geometry.groups[0], all[0], 'the same group object, so before and after find it')
+	useViewGroups(false)
+	assert.deepEqual(c.geometry.groups, all)
+	c.update(null, f, identity)
+	useViewGroups(true)
+	assert.deepEqual(c.geometry.groups, all, 'a stopped cull keeps every group')
+	useViewGroups(false)
+})
+
+test('a draw group the twin does not hold is left alone (#521)', () => {
+	const c = WmoGroupCull.of(model(), 0, 2)!
+	const { cam, f } = view(-10, 50)
+	c.update(cam, f, identity)
+	const other = { start: 3, count: 6, materialIndex: 1 }
+	c.before(cam, other)
+	assert.deepEqual(other, { start: 3, count: 6, materialIndex: 1 })
+	c.after(cam, other)
+	assert.deepEqual(other, { start: 3, count: 6, materialIndex: 1 })
+	c.before(cam, null)
+	c.after(cam, null)
+})
+
 test('the near shadow cascade adds its groups to the view half and draws it; other shadow cameras draw it all', () => {
 	const c = WmoGroupCull.of(model(), 0, 2)!
 	const { cam, f } = view(-10, 50)
@@ -149,4 +194,16 @@ test("the batch mesh drawing the twin picks through the model's bounds tree (#28
 	assert.equal(hits.length, 1)
 	assert.ok(Math.abs(hits[0].distance - 10) < 1e-6, 'the hit is on group 2, at x 100')
 	assert.equal(hits[0].instanceId, 0)
+})
+
+test('existing never builds a cull, and culledFor tells the culled placement from another', () => {
+	const m = model()
+	assert.equal(WmoGroupCull.existing(m), null, 'not made yet')
+	const c = WmoGroupCull.of(m, 0, 2)!
+	assert.equal(WmoGroupCull.existing(m), c)
+	const { cam, f } = view(-10, 150)
+	const placed = new THREE.Matrix4().makeTranslation(1000.5, 20, -3000.25)
+	c.update(cam, f, new Float32Array(placed.elements))
+	assert.ok(c.culledFor(placed), 'the same placement, through the float instance matrix')
+	assert.ok(!c.culledFor(new THREE.Matrix4().makeTranslation(1010, 20, -3000.25)), 'another instance')
 })

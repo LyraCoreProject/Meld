@@ -11,8 +11,6 @@ import (
 	"Meld/internal/config"
 	"Meld/internal/game"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // gameSession is the game and server a region export restarts, with the saved login.
@@ -26,18 +24,18 @@ func (a *App) gameSession() (game.Session, error) {
 	}
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
+	server := a.cfg.VmangosPath
+	if externalOn() {
+		// The local server is not the one in use (#856): nothing is placed in, closed or read from it.
+		server = ""
+	}
 	s := game.Session{
 		ClientRoot: root,
-		ServerRoot: a.cfg.VmangosPath,
+		ServerRoot: server,
 		Login:      a.cfg.Login,
 		Run:        vmangos.OSRunner{},
-		Log: func(msg string) {
-			runtime.LogInfo(a.ctx, msg)
-			if a.slog != nil {
-				_ = a.slog.Append([]string{time.Now().Format("15:04:05") + " " + msg})
-			}
-		},
-		Stale: &a.stale,
+		Log:        a.logStep,
+		Stale:      &a.stale,
 	}
 	if a.cfg.GameClient == "benilla" && a.cfg.BenillaPath != "" {
 		s.Benilla = a.cfg.BenillaPath
@@ -48,6 +46,14 @@ func (a *App) gameSession() (game.Session, error) {
 	}
 	s.Window = game.Window{Mode: a.cfg.GameWindow, Resolution: a.cfg.GameResolution}
 	return s, nil
+}
+
+// logStep writes a game or server step to the log and to the session's log file.
+func (a *App) logStep(msg string) {
+	a.logInfo(msg)
+	if a.slog != nil {
+		_ = a.slog.Append([]string{time.Now().Format("15:04:05") + " " + msg})
+	}
 }
 
 // GameWindowInfo is how the game's window opens when Meld starts it (game.Window).
@@ -126,7 +132,7 @@ func (a *App) BuildBenilla() error {
 	folder := a.cfg.BenillaPath
 	a.cfgMu.Unlock()
 	if folder == "" {
-		return errors.New("choose the Benilla folder first (Game › Benilla Folder…)")
+		return errors.New("choose the Benilla folder first (Edit › Preferences › Folders)")
 	}
 	cargo, err := game.Cargo()
 	if err != nil {
@@ -167,7 +173,7 @@ func (a *App) sendBenillaBuild() {
 	a.benillaMu.Lock()
 	b := a.benillaBuild
 	a.benillaMu.Unlock()
-	runtime.EventsEmit(a.ctx, "benilla:build", b)
+	a.emit("benilla:build", b)
 }
 
 // SetGameClient picks the game Meld closes and opens around an export: "wow" or "benilla". Benilla
@@ -180,7 +186,7 @@ func (a *App) SetGameClient(client string) error {
 	defer a.cfgMu.Unlock()
 	if client == "benilla" {
 		if a.cfg.BenillaPath == "" {
-			return errors.New("choose the Benilla folder first (Game › Benilla Folder…)")
+			return errors.New("choose the Benilla folder first (Edit › Preferences › Folders)")
 		}
 		if !game.BenillaBuilt(a.cfg.BenillaPath) {
 			return fmt.Errorf("Benilla isn't built in %s: pick Game › Build Benilla", a.cfg.BenillaPath)
@@ -202,7 +208,7 @@ func (a *App) BrowseBenillaFolder() (string, error) {
 	a.cfgMu.Lock()
 	dir := a.cfg.BenillaPath
 	a.cfgMu.Unlock()
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Select the Benilla folder", DefaultDirectory: dir})
+	return a.openDirectory(dialogOptions{Title: "Select the Benilla folder", DefaultDirectory: dir})
 }
 
 // SetBenillaPath saves the Benilla folder: the repository, with its Cargo.toml (the program is built
@@ -278,6 +284,9 @@ func (a *App) LaunchGameAt(spot vmangos.CharacterSpot) (string, error) {
 // LyraCore realm set, the realm moves it (operator_teleport_character); a logged-out character then
 // enters there at its next login.
 func (a *App) PlayHere(spot vmangos.CharacterSpot) (string, error) {
+	if externalOn() {
+		return "", errExternal
+	}
 	sess, err := a.gameSession()
 	if err != nil {
 		return "", err
@@ -305,6 +314,110 @@ func (a *App) PlayHere(spot vmangos.CharacterSpot) (string, error) {
 		return "", err
 	}
 	return character, nil
+}
+
+// GameCharacterInfo is whether the Game Login's character can be given things through the world
+// server's console (#962): its name, and why not ("" when it can).
+type GameCharacterInfo struct {
+	Character string `json:"character"`
+	Reason    string `json:"reason"`
+	// QuestReason is why the quest actions (CharacterQuest) can't run now, "" when they can: they
+	// write the character's quests in the database, so they need it out of the world, not the console.
+	QuestReason string `json:"questReason"`
+}
+
+// consoleSession is the session the character test actions send their commands in: it fails, saying
+// why, when there is no character or server, the world server isn't running or its SOAP console is off.
+func (a *App) consoleSession() (game.Session, error) {
+	if externalOn() {
+		return game.Session{}, errExternal
+	}
+	sess, err := a.gameSession()
+	if err != nil {
+		return sess, err
+	}
+	switch {
+	case sess.Login.Character == "":
+		return sess, errors.New("Game Login has no character (Game › Game Login…)")
+	case sess.Login.Account == "":
+		return sess, errors.New("Game Login has no account to send the command with")
+	case sess.ServerRoot == "":
+		return sess, errors.New("no VMaNGOS server folder is set")
+	case vmangos.Supported(sess.Run) != nil:
+		return sess, vmangos.Supported(sess.Run)
+	case !sess.WorldRunning():
+		return sess, errors.New("the world server isn't running")
+	}
+	return sess, vmangos.ConsoleReady(sess.ServerRoot)
+}
+
+// GameCharacter says whether the test actions on the Game Login's character (SetCharacterLevel,
+// MailItem, and CharacterQuest's QuestReason) can run now, for the menus that offer them.
+func (a *App) GameCharacter() GameCharacterInfo {
+	sess, err := a.consoleSession()
+	info := GameCharacterInfo{Character: sess.Login.Character}
+	if err != nil {
+		info.Reason = err.Error()
+	}
+	qs, err := a.questSession()
+	if info.Character == "" {
+		info.Character = qs.Login.Character
+	}
+	if err == nil && qs.WorldRunning() {
+		var online bool
+		if online, err = vmangos.CharacterOnline(qs.ServerRoot, qs.Login.Character); err == nil && online {
+			err = fmt.Errorf("%s is in the world: log out to the character list first (the world server writes its quests over them when it logs out)", qs.Login.Character)
+		}
+	}
+	if err != nil {
+		info.QuestReason = err.Error()
+	}
+	return info
+}
+
+// questSession is the session the quest actions write the Game Login character's quests in: it
+// fails, saying why, when there is no character or server folder.
+func (a *App) questSession() (game.Session, error) {
+	sess, err := a.serverSession()
+	if err != nil {
+		return sess, err
+	}
+	if sess.Login.Character == "" {
+		return sess, errors.New("Game Login has no character (Game › Game Login…)")
+	}
+	return sess, nil
+}
+
+// CharacterQuest gives ("give"), completes ("complete") or removes ("remove") a quest for the Game
+// Login's character (#962), writing its quests in the character database while it is out of the
+// world, since the server's console refuses the `.quest` commands. It returns the items a completed
+// quest needs in the bags to turn it in ("" for none).
+func (a *App) CharacterQuest(quest int, action string) (string, error) {
+	sess, err := a.questSession()
+	if err != nil {
+		return "", err
+	}
+	return vmangos.SetCharacterQuest(sess.ServerRoot, sess.Login.Character, quest, action, sess.WorldRunning)
+}
+
+// SetCharacterLevel sets the Game Login's character to level through the world server's SOAP console
+// (`.character level`, in the world or logged out) and returns what the server said.
+func (a *App) SetCharacterLevel(level int) (string, error) {
+	sess, err := a.consoleSession()
+	if err != nil {
+		return "", err
+	}
+	return vmangos.SetCharacterLevel(sess.ServerRoot, sess.Login.Account, sess.Login.Password, sess.Login.Character, level)
+}
+
+// MailItem mails count of item to the Game Login's character through the world server's SOAP console
+// (`.send items`) and returns what the server said.
+func (a *App) MailItem(item, count int) (string, error) {
+	sess, err := a.consoleSession()
+	if err != nil {
+		return "", err
+	}
+	return vmangos.MailItems(sess.ServerRoot, sess.Login.Account, sess.Login.Password, sess.Login.Character, item, count)
 }
 
 // GameLoginInfo is the saved game login. The password itself never goes to the frontend.
@@ -341,5 +454,27 @@ func (a *App) SetGameLogin(account, password, character string) error {
 	return config.Update(func(c *config.Config) error {
 		c.Login = login
 		return nil
+	})
+}
+
+// EnableSoap turns the world server's SOAP console on for Play here: it sets SOAP.Enabled = 1 in
+// mangosd.conf and, when the world server runs, restarts it (the conf is read only at its start),
+// which kicks anyone in the game. The editor asks the owner first (the soapOff dialog, #270).
+func (a *App) EnableSoap() error {
+	if externalOn() {
+		return errExternal
+	}
+	sess, err := a.gameSession()
+	if err != nil {
+		return err
+	}
+	if sess.ServerRoot == "" {
+		return errors.New("no VMaNGOS server folder is set")
+	}
+	if err := vmangos.Supported(sess.Run); err != nil {
+		return err
+	}
+	return sess.Around(game.Closed{World: true}, func() error {
+		return vmangos.EnableSoap(sess.ServerRoot)
 	})
 }

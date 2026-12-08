@@ -9,8 +9,9 @@ import { parseScene, PREFIX, VIEW_PREFS, type Scene, type ViewPrefs } from './sc
 import { hasBackend } from './backend'
 import { fromMapData, toMapData } from './mapData'
 import { openWowRegion } from './region'
-import { LoadMap, SaveSceneMap } from '../../../wailsjs/go/main/App'
-import { ClipboardGetText } from '../../../wailsjs/runtime/runtime'
+import { LoadMap, SaveSceneMap, SaveSceneMapParts } from '../wails/App'
+import { sendInParts } from './inParts'
+import { ClipboardGetText } from '../wails/runtime'
 
 // A scene is the editor's state as one line of text (Help > Copy Scene), so a view can be handed to
 // someone else on this machine (or to Claude, through `window.__loadScene`) and opened again exactly:
@@ -26,7 +27,7 @@ async function mapRef(engine: Engine): Promise<Scene['map']> {
 	if (!editor.dirty && editor.filePath) return { file: editor.filePath }
 	const r = editor.regionBlock
 	if (!editor.dirty && r && editor.regionMap) return { region: { mapName: editor.regionMap, x: r.x, y: r.y, size: r.size } }
-	return { file: await SaveSceneMap(toMapData(engine.snapshot())), copy: true }
+	return { file: await sendInParts('map', toMapData(engine.snapshot()), SaveSceneMap, SaveSceneMapParts), copy: true }
 }
 
 export async function sceneText(engine: Engine): Promise<string> {
@@ -48,7 +49,7 @@ export async function sceneText(engine: Engine): Promise<string> {
 	return PREFIX + JSON.stringify(scene)
 }
 
-/** F9 (Import/Export › Copy Position as Teleport Command): the GM command to the point under the cursor, onto the clipboard. */
+/** F9 (Game › Copy Position as Teleport Command): the GM command to the point under the cursor, onto the clipboard. */
 export async function copyTeleport(engine: Engine) {
 	const r = await engine.teleportAtCursor()
 	if ('error' in r) return setStatus(r.error, 6000)
@@ -94,6 +95,7 @@ export async function copyPerfReport(engine: Engine) {
 /** Opens the scene's map (or switches to its tab) and restores everything else the scene holds. */
 export async function loadScene(engine: Engine, text: string) {
 	// Check the whole scene before anything is opened or written, so a bad paste changes nothing.
+	// eslint-disable-next-line no-restricted-syntax -- the prefs object read by key
 	const scene = parseScene(text, prefs as unknown as Record<string, unknown>)
 
 	if ('region' in scene.map) {
@@ -136,6 +138,7 @@ export async function pasteScene(engine: Engine) {
 // For Claude and the browser console (wails dev): window.__loadScene(text) opens a pasted scene and
 // window.__sceneText() returns the current one, without the clipboard.
 if (import.meta.env.DEV) {
+	// eslint-disable-next-line no-restricted-syntax -- dev-only globals on window
 	const w = window as unknown as Record<string, unknown>
 	w.__loadScene = (text: string) => engineRef.current && loadScene(engineRef.current, text)
 	w.__sceneText = () => engineRef.current && sceneText(engineRef.current)

@@ -25,9 +25,24 @@ const KINDS: [TextureKind, RegExp][] = [
 	['grass', /grass|flower|leaf|leaves|moss|fern|clover|weed|lush|bush|needle|meadow|forest/],
 ]
 
+/** Zone names the client misspells in its file names (Azshara's are AshzaraGrass). */
+const ZONE_ALIASES = ['ashzara']
+
 /** What kind of ground a tileset is, by its file name. */
 export function kindOf(path: string): TextureKind {
-	const file = path.slice(path.lastIndexOf('\\') + 1).toLowerCase()
+	const cut = path.lastIndexOf('\\')
+	let file = path.slice(cut + 1).toLowerCase()
+	// The zone's name starts the file name and can hold a kind's word (Darkshore, ThousandNeedles, "ash" in AshzaraGrass), so it is left out (#1030).
+	const folder = path
+		.slice(path.lastIndexOf('\\', cut - 1) + 1, Math.max(cut, 0))
+		.toLowerCase()
+		.replace(/\s+/g, '')
+	for (const prefix of [folder, ...ZONE_ALIASES]) {
+		if (prefix && file.startsWith(prefix) && file.length > prefix.length) {
+			file = file.slice(prefix.length)
+			break
+		}
+	}
 	for (const [kind, re] of KINDS) if (re.test(file)) return kind
 	return 'other'
 }
@@ -35,16 +50,23 @@ export function kindOf(path: string): TextureKind {
 /** A texture under this share of the zone is a detail (a decal, a patch), never a role's. */
 const MIN_SHARE = 0.01
 
+/** A chunk paints four layers at most, so only the zone's four most used textures are copied (#969). */
+const MAX_TEXTURES = 4
+
 /** Where a role with no texture of its own looks next. */
 const FALLBACK: Record<number, number> = { 1: 0, 2: 0, 3: 2, 4: 2, 5: 3, 6: 2, 7: 2 }
 
 /**
  * The palette for a zone's textures, a path per role (eight), or null when the zone has no ground.
- * Each role takes the most used texture of its kind not taken by an earlier role; the main ground is
+ * Only the four most used textures are kept (#969). Each role takes the most used texture of its kind not taken by an earlier role; the main ground is
  * the most used of any kind but rock, snow and road.
  */
 export function packPalette(uses: TextureUse[]): string[] | null {
-	const list = uses.filter((u) => u.share >= MIN_SHARE).map((u) => ({ path: u.path, kind: kindOf(u.path) }))
+	const list = uses
+		.filter((u) => u.share >= MIN_SHARE)
+		.sort((a, b) => b.share - a.share)
+		.slice(0, MAX_TEXTURES)
+		.map((u) => ({ path: u.path, kind: kindOf(u.path) }))
 	const taken = new Set<string>()
 	const pick = (ok: (k: TextureKind) => boolean): string | null => {
 		const hit = list.find((u) => !taken.has(u.path) && ok(u.kind))

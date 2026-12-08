@@ -2,22 +2,20 @@ package main
 
 import (
 	"errors"
-	"path/filepath"
-	goruntime "runtime"
 	"time"
 
 	"Meld/internal/clientpatch"
 	"Meld/internal/mpq"
+	"Meld/internal/records"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Client files that wait for the game to close (#365): no save or compile closes the game or the
 // servers (#661). The files go into Meld's patch at once when the game isn't running, else they wait
 // (vmangos.AddPending) and a watcher writes them once it has closed, so the game has them the next
-// time it starts; "client:pending" tells the status bar how many wait. Any patch write takes the
-// waiting files along. Every patch write runs one at a time (vmangos.InstallPatch,
+// time it starts; "client:pending" tells the status bar how many wait. A file leaving the patch (an
+// icon or a sound deleted, #925) waits the same way (vmangos.AddPendingDrops). Any patch write takes
+// the waiting files and removals along. Every patch write runs one at a time (vmangos.InstallPatch,
 // InstallWithPending), so the watcher never writes beside another (#657).
 
 // pendingPoll is how often the watcher looks whether the game has closed.
@@ -33,11 +31,8 @@ func (a *App) gameRunning() bool {
 	if a.gameUp != nil {
 		return a.gameUp()
 	}
-	if goruntime.GOOS != "windows" {
-		return false
-	}
 	sess, err := a.gameSession()
-	return err == nil && sess.GameRunning()
+	return err == nil && records.GameHoldsPatch(sess)
 }
 
 // saveClientFiles writes files into Meld's patch without closing anything: at once when the game
@@ -51,19 +46,7 @@ func (a *App) saveClientFiles(dataDir string, files []mpq.File) error {
 // they wait for the game to close.
 func (a *App) queueClientFiles(dataDir string, files []mpq.File) (patch string, waiting bool, err error) {
 	clientpatch.Configure(dataDir, a.LyraCore().URL != "")
-	if len(files) == 0 {
-		return "", false, nil
-	}
-	if a.gameRunning() {
-		if err := vmangos.AddPending(dataDir, files); err != nil {
-			return "", false, err
-		}
-		a.emitPending(dataDir)
-		a.watchPending()
-		return filepath.Join(dataDir, clientpatch.Name(dataDir)), true, nil
-	}
-	patch, err = vmangos.InstallWithPending(dataDir, files)
-	return patch, false, err
+	return a.recordHost("", dataDir).QueueClientFiles(files)
 }
 
 // installClient writes files into the client's patch as saveClientFiles does, never closing the game
@@ -92,15 +75,39 @@ func (a *App) installClientFiles(dataDir string, files []mpq.File) (string, erro
 // worldRunning says whether the world server runs, so a save the server reads only at its start says
 // to restart it.
 func (a *App) worldRunning() bool {
+	if externalOn() {
+		// The local world server doesn't read the external database (#856).
+		return false
+	}
 	sess, err := a.gameSession()
 	return err == nil && sess.WorldRunning()
 }
 
+// queueClientDrops takes the files named names out of Meld's patch without closing anything: at once
+// when the game isn't running, else once it has closed (#925). waiting says they wait. The probes'
+// throwaway client has a patch of its own, which the game never holds, so it is written at once.
+func (a *App) queueClientDrops(dataDir string, names []string) (waiting bool, err error) {
+	if len(names) == 0 {
+		return false, nil
+	}
+	if !a.sandboxed() && a.gameRunning() {
+		if err := vmangos.AddPendingDrops(dataDir, names); err != nil {
+			return false, err
+		}
+		a.emitPending(dataDir)
+		a.watchPending()
+		return true, nil
+	}
+	_, err = vmangos.RemovePatchFiles(dataDir, names)
+	a.emitPending(dataDir)
+	return false, err
+}
+
 // emitPending tells the status bar how many client files wait for the game to close.
 func (a *App) emitPending(dataDir string) {
-	pending, err := vmangos.PendingFiles(dataDir)
+	n, err := vmangos.PendingCount(dataDir)
 	if err == nil && a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "client:pending", len(pending))
+		a.emit("client:pending", n)
 	}
 }
 
@@ -110,11 +117,11 @@ func (a *App) ClientFilesWaiting() int {
 	if err != nil {
 		return 0
 	}
-	pending, err := vmangos.PendingFiles(dataDir)
+	n, err := vmangos.PendingCount(dataDir)
 	if err != nil {
 		return 0
 	}
-	return len(pending)
+	return n
 }
 
 // waitForGameClosed waits, up to gameWait, until the game no longer runs and the files waiting for it
@@ -124,12 +131,12 @@ func (a *App) waitForGameClosed(dataDir string, log func(string)) error {
 	deadline := time.Now().Add(gameWait)
 	said := false
 	for {
-		pending, err := vmangos.PendingFiles(dataDir)
+		pending, err := vmangos.PendingCount(dataDir)
 		if err != nil {
 			return err
 		}
 		if !a.gameRunning() {
-			if len(pending) == 0 {
+			if pending == 0 {
 				return nil
 			}
 			// The watcher may sleep a while yet: write them now (it finds nothing left).
@@ -158,7 +165,7 @@ func (a *App) flushPending() {
 		return
 	}
 	if _, err := vmangos.InstallWithPending(dataDir, nil); err != nil {
-		runtime.LogWarning(a.ctx, "The client files waiting for the game to close weren't written: "+err.Error())
+		a.logWarning("The client files waiting for the game to close weren't written: " + err.Error())
 		return
 	}
 	a.emitPending(dataDir)
@@ -193,8 +200,8 @@ func (a *App) runPendingWatch() {
 		if err != nil {
 			return
 		}
-		pending, err := vmangos.PendingFiles(dataDir)
-		if err != nil || len(pending) == 0 {
+		pending, err := vmangos.PendingCount(dataDir)
+		if err != nil || pending == 0 {
 			a.emitPending(dataDir)
 			return
 		}
@@ -206,8 +213,8 @@ func (a *App) runPendingWatch() {
 				if !vmangos.InUse(err) || failed >= pendingTries {
 					msg := "The client files waiting for the game to close weren't written, and Meld stopped trying: " + err.Error() + ". They still wait: the next save to the client takes them along."
 					if a.ctx != nil {
-						runtime.LogWarning(a.ctx, msg)
-						runtime.EventsEmit(a.ctx, "client:pending-failed", msg)
+						a.logWarning(msg)
+						a.emit("client:pending-failed", msg)
 					}
 					return
 				}
@@ -216,18 +223,5 @@ func (a *App) runPendingWatch() {
 			continue
 		}
 		time.Sleep(pendingPoll)
-	}
-}
-
-// reloadSpells has the world server, when it runs, read spell_template again, so a saved spell works
-// without restarting it. It needs the SOAP console; without it the server reads the spell at its next
-// start, which is logged, not an error.
-func (a *App) reloadSpells(server string) {
-	sess, err := a.gameSession()
-	if err != nil || !sess.WorldRunning() {
-		return
-	}
-	if err := vmangos.ReloadSpells(server, sess.Login.Account, sess.Login.Password); err != nil {
-		runtime.LogInfo(a.ctx, "The world server didn't reload its spells (it reads them at its next start): "+err.Error())
 	}
 }

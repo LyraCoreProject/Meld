@@ -1,4 +1,4 @@
-import { LoadPrefs, SavePrefs } from '../../../wailsjs/go/main/App'
+import { LoadPrefs, SavePrefs } from '../wails/App'
 import { hasBackend } from '../io/backend'
 import { prefs, type Prefs } from './editor.svelte'
 import { changedPrefs, prefShapeOk, prefValueOk } from './prefsPatch'
@@ -57,6 +57,7 @@ export async function loadPrefs() {
 
 /** Sends the changed preferences and, once they are written, takes them as the new baseline. */
 async function send() {
+	// eslint-disable-next-line no-restricted-syntax -- the prefs object read by key
 	const patch = changedPrefs(prefs as unknown as Record<string, unknown>, baseline)
 	if (!patch) return
 	try {

@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"Meld/internal/clientpatch"
 )
 
 // Runner runs the programs a publish needs: the server's extractors and mariadb, and the world
@@ -34,6 +32,41 @@ type OSRunner struct{}
 // program would look stopped and every step would fail with a misleading error.
 var ErrNeedsWindows = errors.New("managing the VMaNGOS server needs Windows: Meld finds and stops its programs with tasklist and taskkill")
 
+// ErrNoNativeExtractors is what a rebuild of the server's map data returns off Windows when the server
+// has no extractors built for this machine: there VMaNGOS's tools have no .exe, and the Windows ones
+// beside them would not run.
+var ErrNoNativeExtractors = errors.New("rebuilding the server's map data off Windows needs VMaNGOS's extractors built for this machine (MapExtractor, VMapExtractor and VMapAssembler, without .exe) in the server's run/Extractors folder")
+
+// nativeExtractors are the tools a map rebuild runs, by the names a build off Windows gives them.
+var nativeExtractors = []string{"MapExtractor", "VMapExtractor", "VMapAssembler"}
+
+// mapsSupported is Supported for a rebuild of the server's map data, which needs no tasklist: off
+// Windows it only needs the extractors built for this machine in run/Extractors (a macOS or Linux
+// build of VMaNGOS installs them there without .exe).
+func mapsSupported(p PublishPlan) error {
+	if Supported(p.Run) == nil {
+		return nil
+	}
+	dir := filepath.Join(p.ServerRoot, "run", "Extractors")
+	for _, n := range nativeExtractors {
+		if !fileExists(filepath.Join(dir, n)) {
+			return ErrNoNativeExtractors
+		}
+	}
+	return nil
+}
+
+// serverTool is the path of one of the server's extractors in dir: name with .exe, as VMaNGOS's
+// Windows build has it, or, for this machine's runner off Windows, name alone when it is there.
+func serverTool(r Runner, dir, name string) string {
+	if _, isOS := r.(OSRunner); isOS && hostOS != "windows" {
+		if native := filepath.Join(dir, name); fileExists(native) {
+			return native
+		}
+	}
+	return filepath.Join(dir, name+".exe")
+}
+
 // hostOS is runtime.GOOS; tests change it to check the guard on any machine.
 var hostOS = runtime.GOOS
 
@@ -46,9 +79,10 @@ func Supported(r Runner) error {
 	return nil
 }
 
-// Running asks Windows' task list for the image name. Off Windows it reads the process table, matching
-// the name without ".exe" (a native build such as Benilla's) or with it (under Wine), so a patch write
-// still waits for a running game there (#730); the servers stay Windows-only (Supported).
+// Running asks Windows' task list for the image name. Off Windows it reads the process table (/proc, or
+// ps's list on macOS, which has none), matching the name without ".exe" (a native build such as
+// Benilla's) or with it (under Wine), so a patch write still waits for a running game there (#730); the
+// servers stay Windows-only (Supported).
 func (OSRunner) Running(image string) bool {
 	if hostOS != "windows" {
 		return runningOffWindows(image)
@@ -130,12 +164,12 @@ type PublishPlan struct {
 	ClientRoot string
 	// ServerRoot is the VMaNGOS server folder.
 	ServerRoot string
-	// Mariadb is the mariadb client program (or mysql). Empty means look it up on PATH.
+	// Mariadb is the mariadb client program (or mysql). Empty means look it up (mariadbClient).
 	Mariadb string
 	// Run runs programs; OSRunner in the app, a fake in tests.
 	Run Runner
 	// SkipMoveMaps leaves the server's movement maps (mmaps) alone after the map data is rebuilt
-	// (Preferences › Build movement maps on compile, off).
+	// (Edit › Preferences › Compile and export › Build movement maps on compile, off).
 	SkipMoveMaps bool
 }
 
@@ -158,7 +192,7 @@ func Publish(p PublishPlan, spec MapSpec, log func(string)) error {
 	log("Writing the map into the client's patch…")
 	// Whether the server had the patch's last state, before this export writes a newer one: only then
 	// are the tiles this export leaves alone current on the server.
-	current := serverMapsCurrent(p.ServerRoot, spec.MapID, filepath.Join(clientData, clientpatch.Name(clientData)))
+	current := serverMapsCurrent(p.ServerRoot, spec.MapID, PatchPath(clientData))
 	res, err := ExportMap(clientData, clientData, p.ServerRoot, spec)
 	if err != nil {
 		return err
@@ -198,11 +232,17 @@ func removeFiles(dir string, match func(name string) bool) {
 // serverMapsCurrent reports whether the server has extracted map data for the map since the patch was
 // last written: one of its data/maps files (named by the map ID in three digits and the tile) is newer.
 func serverMapsCurrent(serverRoot string, mapID uint32, patch string) bool {
+	return mapsCurrent(filepath.Join(serverRoot, "data", "maps"), mapID, patch)
+}
+
+// mapsCurrent is serverMapsCurrent for a server's maps folder: VMaNGOS's data/maps, or the maps of a
+// CMaNGOS server's DataDir, whose extractor names its files the same way.
+func mapsCurrent(maps string, mapID uint32, patch string) bool {
 	info, err := os.Stat(patch)
 	if err != nil {
 		return false
 	}
-	entries, err := os.ReadDir(filepath.Join(serverRoot, "data", "maps"))
+	entries, err := os.ReadDir(maps)
 	if err != nil {
 		return false
 	}
@@ -219,7 +259,7 @@ func serverMapsCurrent(serverRoot string, mapID uint32, patch string) bool {
 
 // ServerMapsCurrent is serverMapsCurrent for the patch in the client's Data folder.
 func ServerMapsCurrent(serverRoot string, mapID uint32, clientData string) bool {
-	return serverMapsCurrent(serverRoot, mapID, filepath.Join(clientData, clientpatch.Name(clientData)))
+	return serverMapsCurrent(serverRoot, mapID, PatchPath(clientData))
 }
 
 // publishServer does the server's share of a publish, once the map is in the client's patch: the world
@@ -234,7 +274,9 @@ func publishServer(p PublishPlan, clientData string, spec MapSpec, tiles []strin
 	}
 	mariadb := p.Mariadb
 	if mariadb == "" {
-		mariadb = "mariadb"
+		if mariadb, err = mariadbClient(); err != nil {
+			return err
+		}
 	}
 	log("Adding the map to the world database…")
 	if err := p.Run.RunEnv(p.ServerRoot, mariadb, db.env(), db.args(templateSQL(spec)), nil); err != nil {
@@ -278,7 +320,7 @@ func UpdateServerMaps(p PublishPlan, clientData string, mapID uint32, tiles []st
 	if p.Run == nil {
 		p.Run = OSRunner{}
 	}
-	if err := Supported(p.Run); err != nil {
+	if err := mapsSupported(p); err != nil {
 		log(fmt.Sprintf("%v: the server keeps its old map data.", err))
 		return err
 	}
@@ -319,6 +361,9 @@ func extractServerMaps(p PublishPlan, clientData string, mapID uint32, tiles []s
 
 	// Relative to data, where the extractors run: MapExtractor keeps its output path in 128 bytes.
 	mapArgs := []string{"-i", p.ClientRoot, "-o", stagingDir, "-e", "1", "--silent"}
+	// The arguments of a run over every map; the map and tile filters follow them.
+	everyMap := len(mapArgs)
+	refused := false
 	switch {
 	case whole:
 		log("Extracting every map from the client, as the server's collision data was never built whole…")
@@ -329,8 +374,19 @@ func extractServerMaps(p PublishPlan, clientData string, mapID uint32, tiles []s
 		log("Extracting the map from the client…")
 		mapArgs = append(mapArgs, "-m", id)
 	}
-	if err := p.Run.Run(data, filepath.Join(extractors, "MapExtractor.exe"), mapArgs, log); err != nil {
-		return fmt.Errorf("map extraction: %w", err)
+	mapExtractor := serverTool(p.Run, extractors, "MapExtractor")
+	if err := p.Run.Run(data, mapExtractor, mapArgs, usageAware(log, &refused)); err != nil {
+		if whole || !refused {
+			return fmt.Errorf("map extraction: %w", err)
+		}
+		// Stock VMaNGOS's extractors have no map or tile filter (the owner's are built from vmangos's
+		// local branch, which adds them): this one printed its usage and stopped before writing
+		// anything, so every map is extracted, as on a server whose collision data was never built whole.
+		log("This MapExtractor has no map filter (a stock VMaNGOS build), so every map is extracted from the client…")
+		whole = true
+		if err := p.Run.Run(data, mapExtractor, mapArgs[:everyMap], log); err != nil {
+			return fmt.Errorf("map extraction: %w", err)
+		}
 	}
 	log("Extracting collision data…")
 	// Buildings is the extractor's scratch output, which the server never reads.
@@ -339,10 +395,10 @@ func extractServerMaps(p PublishPlan, clientData string, mapID uint32, tiles []s
 	if !whole {
 		vmapArgs = append(vmapArgs, "-m", id)
 	}
-	if err := p.Run.Run(data, filepath.Join(extractors, "VMapExtractor.exe"), vmapArgs, log); err != nil {
+	if err := p.Run.Run(data, serverTool(p.Run, extractors, "VMapExtractor"), vmapArgs, log); err != nil {
 		return fmt.Errorf("collision extraction: %w", err)
 	}
-	if err := p.Run.Run(data, filepath.Join(extractors, "VMapAssembler.exe"),
+	if err := p.Run.Run(data, serverTool(p.Run, extractors, "VMapAssembler"),
 		[]string{"Buildings", filepath.Join(stagingDir, "vmaps")}, log); err != nil {
 		return fmt.Errorf("collision assembly: %w", err)
 	}
@@ -381,9 +437,9 @@ func extractServerMaps(p PublishPlan, clientData string, mapID uint32, tiles []s
 // (mmap.enabled in mangosd.conf, which Meld leaves alone: the owner's choice on #173).
 func buildMoveMaps(p PublishPlan, mapID uint32, tiles []string, log func(string)) {
 	extractors := filepath.Join(p.ServerRoot, "run", "Extractors")
-	gen := filepath.Join(extractors, "MoveMapGenerator.exe")
+	gen := serverTool(p.Run, extractors, "MoveMapGenerator")
 	if _, err := os.Stat(gen); err != nil {
-		log("No MoveMapGenerator.exe beside the extractors, so the server's movement maps were left as they were.")
+		log("No MoveMapGenerator beside the extractors, so the server's movement maps were left as they were.")
 		return
 	}
 	data := filepath.Join(p.ServerRoot, "data")
@@ -426,6 +482,19 @@ func buildMoveMaps(p PublishPlan, mapID uint32, tiles []string, log func(string)
 	}
 }
 
+// usageAware passes an extractor's lines to log until it prints its usage ("Usage:", as MapExtractor
+// does for an option it doesn't know), and sets refused then; the usage itself is not logged.
+func usageAware(log func(string), refused *bool) func(string) {
+	return func(line string) {
+		if strings.HasPrefix(line, "Usage:") {
+			*refused = true
+		}
+		if !*refused && log != nil {
+			log(line)
+		}
+	}
+}
+
 // fileExists reports whether path names an existing file or folder.
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
@@ -456,7 +525,7 @@ func moveFiles(src, dst string) error {
 
 // templateSQL adds the map to the world database's map templates, which the world server looks
 // maps up in. Without the map's info an existing row is left as it is; with it, the row takes the
-// info's type, zone, player limit and ghost entrance.
+// info's type, zone, player limit, reset delay and ghost entrance.
 func templateSQL(m MapSpec) string {
 	if m.Info == nil {
 		return fmt.Sprintf("INSERT IGNORE INTO map_template (entry, patch, parent, map_type, linked_zone, player_limit, reset_delay, "+
@@ -470,10 +539,10 @@ func templateSQL(m MapSpec) string {
 	}
 	return fmt.Sprintf("INSERT INTO map_template (entry, patch, parent, map_type, linked_zone, player_limit, reset_delay, "+
 		"ghost_entrance_map, ghost_entrance_x, ghost_entrance_y, map_name, script_name) "+
-		"VALUES (%d, 0, 0, %d, %d, %d, 0, %d, %s, %s, %s, '') "+
-		"ON DUPLICATE KEY UPDATE map_type = VALUES(map_type), linked_zone = VALUES(linked_zone), player_limit = VALUES(player_limit), "+
+		"VALUES (%d, 0, 0, %d, %d, %d, %d, %d, %s, %s, %s, '') "+
+		"ON DUPLICATE KEY UPDATE map_type = VALUES(map_type), linked_zone = VALUES(linked_zone), player_limit = VALUES(player_limit), reset_delay = VALUES(reset_delay), "+
 		"ghost_entrance_map = VALUES(ghost_entrance_map), ghost_entrance_x = VALUES(ghost_entrance_x), ghost_entrance_y = VALUES(ghost_entrance_y), map_name = VALUES(map_name);",
-		m.MapID, i.Type, i.AreaID, i.MaxPlayers, i.GhostMap, num(float64(i.GhostX)), num(float64(i.GhostY)), sqlQuote(name))
+		m.MapID, i.Type, i.AreaID, i.MaxPlayers, i.ResetDelay, i.GhostMap, num(float64(i.GhostX)), num(float64(i.GhostY)), sqlQuote(name))
 }
 
 // worldDB is the world database's connection, from the world server's configuration.
@@ -499,9 +568,20 @@ func worldDatabase(serverRoot string) (worldDB, error) {
 }
 
 // confDatabase reads a database's connection (key: WorldDatabase.Info, CharacterDatabase.Info or
-// LoginDatabase.Info) from the server's mangosd.conf.
+// LoginDatabase.Info) from the server's mangosd.conf, or from the external database's while one is set
+// (SetExternal, #856).
 func confDatabase(serverRoot, key string) (worldDB, error) {
-	b, err := os.ReadFile(filepath.Join(serverRoot, "run", "mangosd.conf"))
+	conf := filepath.Join(serverRoot, "run", "mangosd.conf")
+	if ext := External(); ext != "" {
+		conf = ext
+	}
+	return readConfDatabase(conf, key)
+}
+
+// readConfDatabase reads a database's connection from the mangosd.conf at conf:
+// key = "host;port;user;password;database".
+func readConfDatabase(conf, key string) (worldDB, error) {
+	b, err := os.ReadFile(conf)
 	if err != nil {
 		return worldDB{}, err
 	}

@@ -35,7 +35,7 @@ type Spawn struct {
 	X, Y, Z, O float64
 	// Rotation is the game object's rotation quaternion. Nil means the facing O, turned about Z.
 	Rotation *[4]float64
-	// Scale is the editor's scale. VMaNGOS takes scale from the template, so a change is reported.
+	// Scale is the editor's scale. VMaNGOS (and CMaNGOS) take scale from the template, so a change is reported.
 	Scale float64
 	// RespawnMin and RespawnMax are the respawn time's range in seconds; zero for the default.
 	RespawnMin, RespawnMax int
@@ -46,8 +46,14 @@ type Spawn struct {
 	// (-1 for the template's), stand state, looping emote and sheath state.
 	Display, Equipment                  int
 	StandState, EmoteState, SheathState int
+	// EquipItems are Equipment's main hand, off hand and ranged items, read from the VMaNGOS database
+	// for a core whose database has other equipment rows (CMaNGOS, #1042); nil when unknown.
+	EquipItems *[3]int
 	// Path is the creature's waypoints (creature_movement), in point order.
 	Path []PathPoint
+	// PathScripts are the VMaNGOS scripts its points name (creature_movement_scripts), by id, read
+	// for a core whose database has other scripts under those ids (CMaNGOS, #1041); nil when unknown.
+	PathScripts map[int][]ScriptStep
 	// The creature's formation (creature_groups): its leader's guid (its own for a leader, 0 for
 	// none), its slot's distance and angle from the leader's facing in radians, and its flags.
 	Leader                  int
@@ -103,6 +109,9 @@ type Result struct {
 	Deleted int    `json:"deleted"`
 	// Skipped says, one line each, what wasn't exported and why.
 	Skipped []string `json:"skipped"`
+	// Spawns lists each spawn the SQL adds, changes or deletes, with its own statements, for the
+	// Changes window (#959). The pools' own rows, written after the spawns, are in SQL only.
+	Spawns []SpawnChange `json:"spawns"`
 	// Live says the edits went into a running LyraCore realm, which shows them at once.
 	Live bool `json:"live"`
 }
@@ -144,11 +153,18 @@ func mulQuat(a, b [4]float64) [4]float64 {
 }
 
 // tiltOf is a game object's rotation q relative to its facing o (WorldSpawn.Tilt): q turned back
-// about Z by o. It is nil for an object that only turns about Z (q's x and y zero), whose rotation
-// the facing gives.
+// about Z by o. It is nil for an object whose rotation the facing gives: one that only turns about Z
+// (q's x and y zero) by its facing, or has no rotation (q zero). An object that only turns, but by
+// another angle than its facing, keeps a tilt about Z, since the game turns it by q (#1047: half the
+// Deeprun Tram's cars face pi/2 and turn -pi/2).
 func tiltOf(o float64, q [4]float64) []float64 {
 	if math.Abs(q[0]) < 1e-6 && math.Abs(q[1]) < 1e-6 {
-		return nil
+		n := math.Hypot(q[2], q[3])
+		f := facing(o)
+		// q and -q are the same turn; within about 0.003 rad of the facing counts as the facing.
+		if n < 1e-6 || math.Abs(q[2]*f[2]+q[3]*f[3])/n > 1-1e-6 {
+			return nil
+		}
 	}
 	t := mulQuat(facing(-o), q)
 	return t[:]
@@ -205,21 +221,53 @@ func addonChanges(s Spawn, orig *Spawn) []string {
 	return out
 }
 
-// ExportSQL turns spawn edits into SQL for the world database. Running the output twice gives the
-// same result: added spawns are inserted under the editor's guids, changed ones are updated, and
+// ExportSQL turns spawn edits into SQL for the VMaNGOS world database. Running the output twice gives
+// the same result: added spawns are inserted under the editor's guids, changed ones are updated, and
 // deleted ones are removed with the rows that refer to them.
 func ExportSQL(edits []Edit, now time.Time) Result {
+	return ExportSQLFor(VMaNGOS, edits, now)
+}
+
+// ExportSQLFor is ExportSQL for the world database of core (#894). What the core's schema can't hold
+// (cmangos.go, azerothcore.go) is listed in Skipped.
+func ExportSQLFor(core Core, edits []Edit, now time.Time) Result {
+	if core == AzerothCore {
+		return azerothcoreSQL(edits, now)
+	}
+	cm, tbc := core.cmangos(), core == CMaNGOSTBC
+	var res Result
+	// How the SQL names a pool: by its entry, or in CMaNGOS TBC by the variable of Meld's pool there
+	// (cmangostbc.go), whose spawns are under Meld's guids.
+	pool, tbcUsed := poolNumber, tbcPools{}
+	if tbc {
+		edits, res.Skipped = tbcEdits(edits)
+		pool = tbcUsed.ref
+	}
 	sorted := append([]Edit(nil), edits...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Spawn.GUID < sorted[j].Spawn.GUID })
 
 	var out []string
-	var res Result
 	poolRows := map[int]Spawn{}
 	var poolOrder []int
 	// The pools whose mother pool changed, and the mother pools whose limit did.
 	motherRows, motherLimits := map[int]Spawn{}, map[int]int{}
 	var motherOrder, limitOrder []int
+	// The spawn whose statements are being written, from out[from:] on.
+	var cur *SpawnChange
+	from := 0
+	flush := func() {
+		if cur != nil {
+			cur.SQL = strings.Join(out[from:], "\n")
+			res.Spawns = append(res.Spawns, *cur)
+			cur = nil
+		}
+	}
+	begin := func(s Spawn, action string, fields []string) {
+		cur = &SpawnChange{GUID: s.GUID, Entry: s.Entry, Name: s.Name, Object: s.Kind == GameObject, Action: action, Fields: fields}
+		from = len(out)
+	}
 	for _, e := range sorted {
+		flush()
 		s := e.Spawn
 		name := label(s)
 		if s.Map > MaxGameMap || s.GUID <= 0 {
@@ -236,7 +284,13 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 			if e.Created {
 				continue
 			}
+			begin(s, "delete", nil)
 			out = append(out, "-- Delete "+name)
+			if cm {
+				out = append(out, cmangosDeleteSQL(s)...)
+				res.Deleted++
+				continue
+			}
 			out = append(out, fmt.Sprintf("DELETE FROM `%s` WHERE `guid` = %d;", table, s.GUID))
 			for _, link := range links {
 				out = append(out, fmt.Sprintf("DELETE FROM `%s` WHERE `guid` = %d;", link, s.GUID))
@@ -255,11 +309,12 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 		// author's own scale.
 		entryChanged := e.Original != nil && e.Original.Entry != s.Entry
 		if e.Original != nil && !entryChanged && math.Abs(e.Original.Scale-s.Scale) > 1e-3 {
-			res.Skipped = append(res.Skipped, fmt.Sprintf("%s: its scale (%s); VMaNGOS takes scale from the template", name, num(s.Scale)))
+			res.Skipped = append(res.Skipped, fmt.Sprintf("%s: its scale (%s); %s takes scale from the template", name, num(s.Scale), core.Title()))
 		}
 		q := quaternion(s)
 		lo, hi := respawn(s)
 		if e.Created {
+			begin(s, "add", nil)
 			out = append(out, "-- Add "+name)
 			// Only a row of this entry goes, the spawn's own earlier export: a guid the database gave
 			// another spawn since makes the INSERT fail on the key instead of deleting that spawn (#199).
@@ -269,7 +324,9 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 				ids = fmt.Sprintf("%d, %d", e.Original.Entry, s.Entry)
 			}
 			out = append(out, fmt.Sprintf("DELETE FROM `%s` WHERE `guid` = %d AND `id` IN (%s);", table, s.GUID, ids))
-			if s.Kind == Creature {
+			if cm {
+				out = append(out, cmangosInsertSQL(s, lo, hi, q))
+			} else if s.Kind == Creature {
 				out = append(out, fmt.Sprintf("INSERT INTO `creature` (`guid`, `id`, `map`, `position_x`, `position_y`, `position_z`, `orientation`, "+
 					"`spawntimesecsmin`, `spawntimesecsmax`, `wander_distance`, `health_percent`, `mana_percent`, `movement_type`, `spawn_flags`, "+
 					"`visibility_mod`, `patch_min`, `patch_max`) VALUES (%d, %d, %d, %s, %s, %s, %s, %d, %d, %s, 100, 100, %d, 0, 0, 0, 10);",
@@ -282,8 +339,11 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 			}
 			res.Added++
 		} else {
+			begin(s, "change", spawnFields(s, e.Original))
 			out = append(out, "-- Change "+name)
-			if s.Kind == Creature {
+			if cm && s.Kind == Creature {
+				out = append(out, cmangosCreatureUpdateSQL(s, lo, hi))
+			} else if s.Kind == Creature {
 				out = append(out, fmt.Sprintf("UPDATE `creature` SET `map` = %d, `position_x` = %s, `position_y` = %s, `position_z` = %s, "+
 					"`orientation` = %s, `spawntimesecsmin` = %d, `spawntimesecsmax` = %d, `wander_distance` = %s, `movement_type` = %d WHERE `guid` = %d;",
 					s.Map, num(s.X), num(s.Y), num(s.Z), num(s.O), lo, hi, num(s.WanderDistance), s.MovementType, s.GUID))
@@ -299,12 +359,21 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 
 		// The path, when it changed: the spawn's own points replace its main path (path_id 0). A
 		// creature that walked its template's path gets its own, which the server prefers.
+		// A CMaNGOS formation's leader carries its movement into its group's rows (cmangosGroupSQL).
+		moved := false
 		if s.Kind == Creature {
 			var was []PathPoint
 			if e.Original != nil {
 				was = e.Original.Path
 			}
-			if !samePath(s.Path, was) || (e.Created && len(s.Path) > 0) {
+			moved = e.Original == nil || !samePath(s.Path, was) || e.Original.MovementType != s.MovementType
+			if cm && (!samePath(s.Path, was) || (e.Created && len(s.Path) > 0)) {
+				lines, skipped := cmangosPathSQL(s)
+				out = append(out, lines...)
+				for _, k := range skipped {
+					res.Skipped = append(res.Skipped, name+": "+k)
+				}
+			} else if !samePath(s.Path, was) || (e.Created && len(s.Path) > 0) {
 				out = append(out, fmt.Sprintf("DELETE FROM `creature_movement` WHERE `id` = %d AND `path_id` = 0;", s.GUID))
 				if len(s.Path) > 0 {
 					rows := make([]string, len(s.Path))
@@ -319,7 +388,18 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 		}
 
 		// The creature_addon columns that changed: its display, equipment and pose.
-		if s.Kind == Creature {
+		if cm && s.Kind == Creature {
+			lines, skipped := cmangosAddonSQL(core, s, e.Original)
+			out = append(out, lines...)
+			for _, k := range skipped {
+				res.Skipped = append(res.Skipped, name+": "+k)
+			}
+			lines, skipped = cmangosFormationSQL(s, e.Original, moved)
+			out = append(out, lines...)
+			for _, k := range skipped {
+				res.Skipped = append(res.Skipped, name+": "+k)
+			}
+		} else if s.Kind == Creature {
 			if cols := addonChanges(s, e.Original); len(cols) > 0 {
 				out = append(out, fmt.Sprintf("INSERT INTO `creature_addon` (`guid`, `patch`) SELECT %d, 0 FROM DUAL "+
 					"WHERE NOT EXISTS (SELECT 1 FROM `creature_addon` WHERE `guid` = %d);", s.GUID, s.GUID))
@@ -330,7 +410,7 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 
 		// The pool membership, when it changed, and the pool's own row when the spawn's pool or the
 		// pool's limit or description did.
-		lines, skipped := poolSQL(s, e.Original, table)
+		lines, skipped := poolSQLAs(s, e.Original, table, pool)
 		out = append(out, lines...)
 		if skipped != "" {
 			res.Skipped = append(res.Skipped, name+": "+skipped)
@@ -354,21 +434,26 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 		}
 	}
 
+	flush()
+
 	// The pools made or changed: a new one gets its pool_template row, and every one its limit and
 	// description (on each patch row it has).
 	for _, p := range poolOrder {
 		s := poolRows[p]
 		desc := sqlQuote(poolDescription(s))
+		if tbc {
+			desc = sqlQuote(tbcPoolDescription(s))
+		}
 		out = append(out, fmt.Sprintf("-- Pool %d", p))
-		out = append(out, fmt.Sprintf("INSERT INTO `pool_template` (`entry`, `max_limit`, `description`) SELECT %d, %d, %s FROM DUAL "+
-			"WHERE NOT EXISTS (SELECT 1 FROM `pool_template` WHERE `entry` = %d);", p, max(s.PoolLimit, 0), desc, p))
-		out = append(out, fmt.Sprintf("UPDATE `pool_template` SET `max_limit` = %d, `description` = %s WHERE `entry` = %d;", max(s.PoolLimit, 0), desc, p))
+		out = append(out, fmt.Sprintf("INSERT INTO `pool_template` (`entry`, `max_limit`, `description`) SELECT %s, %d, %s FROM DUAL "+
+			"WHERE NOT EXISTS (SELECT 1 FROM `pool_template` WHERE `entry` = %s);", pool(p), max(s.PoolLimit, 0), desc, pool(p)))
+		out = append(out, fmt.Sprintf("UPDATE `pool_template` SET `max_limit` = %d, `description` = %s WHERE `entry` = %s;", max(s.PoolLimit, 0), desc, pool(p)))
 	}
 
 	// The pools put into a mother pool or taken out of one (pool_pool), then the mother pools'
 	// limits. A pool of the region keeps its pool_pool row's chance and description.
 	for _, p := range motherOrder {
-		lines, skipped := motherSQL(motherRows[p])
+		lines, skipped := motherSQLAs(motherRows[p], pool)
 		out = append(out, lines...)
 		if skipped != "" {
 			res.Skipped = append(res.Skipped, fmt.Sprintf("Pool %d: %s", p, skipped))
@@ -379,7 +464,14 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 			continue
 		}
 		out = append(out, fmt.Sprintf("-- Master pool %d", m))
-		out = append(out, fmt.Sprintf("UPDATE `pool_template` SET `max_limit` = %d WHERE `entry` = %d;", max(motherLimits[m], 0), m))
+		out = append(out, fmt.Sprintf("UPDATE `pool_template` SET `max_limit` = %d WHERE `entry` = %s;", max(motherLimits[m], 0), pool(m)))
+	}
+	if tbc {
+		// Meld's pools found or made before any statement names them.
+		out = append(tbcPoolsSQL(tbcUsed), out...)
+		for i := range res.Spawns {
+			res.Spawns[i].GUID -= tbcGUIDBase
+		}
 	}
 
 	header := []string{
@@ -387,6 +479,23 @@ func ExportSQL(edits []Edit, now time.Time) Result {
 		fmt.Sprintf("-- Exported %s: %d added, %d changed, %d deleted.", now.UTC().Format(time.RFC3339), res.Added, res.Changed, res.Deleted),
 		"-- Import it into the world database, then restart the world server (mangosd).",
 		"-- The world tables keep no undo: to go back, restore the world database from its dump.",
+	}
+	if tbc {
+		header[0] = "-- Meld spawn edits for a CMaNGOS TBC world database (`tbcmangos`)."
+		header = append(header, fmt.Sprintf("-- Meld's spawns are numbered %d plus the editor's guid, since CMaNGOS TBC's own spawns use the guids the editor gives out:", tbcGUIDBase),
+			"-- a change to a spawn of the VMaNGOS database reaches only the copy exported before. A pool of Meld's is the pool_template row",
+			"-- described 'Meld pool <the editor's entry>', made after the highest entry.")
+	} else if cm {
+		header[0] = "-- Meld spawn edits for a CMaNGOS classic world database (`classicmangos`)."
+		// The editor's guids come from the VMaNGOS database it reads; an INSERT under a guid this
+		// database already gives another spawn fails on the key rather than replacing that spawn.
+		header = append(header, "-- The guids are the editor's (from its VMaNGOS database): a new spawn whose guid this database already uses fails on the key.")
+	}
+	if cm {
+		header = append(header,
+			fmt.Sprintf("-- A spawn's own display and equipment go in creature_spawn_data_template, and a formation in a spawn group, numbered %d plus the guid", cmangosOwnBase),
+			"-- (the leader's for a formation). A spawn's equipment is the creature_equip_template row with its items, made after the highest entry when none has them.",
+			fmt.Sprintf("-- A waypoint's VMaNGOS script is translated into a dbscripts_on_creature_movement script of the spawn's own, numbered from %d up and commented 'Meld:'.", cmangosScriptBase))
 	}
 	if len(res.Skipped) > 0 {
 		header = append(header, "--", "-- Not exported:")
