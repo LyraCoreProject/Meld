@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 
+	"Meld/internal/mpq"
+	"Meld/internal/records"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // SearchCreatures lists up to 100 creature templates of the world database whose name has text
@@ -70,12 +72,7 @@ func (a *App) SaveObject(entry, patch int, values map[string]string) (string, er
 	if err != nil {
 		return "", err
 	}
-	sql, err := vmangos.SaveObject(server, entry, patch, values)
-	if err == nil {
-		a.stale.AddObject(uint32(entry))
-		a.forgetStale()
-	}
-	return sql, err
+	return records.SaveObject(a.recordHost(server, ""), entry, patch, values)
 }
 
 // CreateObject adds a game object template named name, a copy of template base (or a generic
@@ -85,7 +82,7 @@ func (a *App) CreateObject(base int, name string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return vmangos.CreateObject(server, base, name)
+	return records.CreateObject(a.recordHost(server, ""), base, name)
 }
 
 // ReadObjectLoot reads what game object template entry holds when its loot list is loot: the rows,
@@ -104,7 +101,11 @@ func (a *App) SaveObjectLoot(loot int, items []vmangos.LootItem) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return vmangos.SaveObjectLoot(server, loot, items)
+	res, err := vmangos.SaveObjectLoot(server, loot, items)
+	if err == nil {
+		a.reloadWorld("SaveObjectLoot")
+	}
+	return res, err
 }
 
 // NextObjectLoot is the first loot id no game object uses yet.
@@ -114,6 +115,104 @@ func (a *App) NextObjectLoot() (int, error) {
 		return 0, err
 	}
 	return vmangos.NextObjectLoot(server)
+}
+
+// ExportObjects asks where to save an SQL script of game objects and writes their
+// gameobject_template rows, quests and contents there (#939). Returns the path, or "" if cancelled.
+func (a *App) ExportObjects(entries []int, suggested string) (string, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return "", err
+	}
+	script, err := vmangos.ExportObjects(server, entries)
+	if err != nil {
+		return "", err
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Game Objects", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenObjectsDialog asks for an SQL script of game objects to import. Returns "" if cancelled.
+func (a *App) OpenObjectsDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Game Objects", Filters: sqlFilters})
+}
+
+// PlanObjectImport says what importing the game objects of the SQL script at path would write.
+func (a *App) PlanObjectImport(path string) (vmangos.ObjectImport, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return vmangos.ObjectImport{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.ObjectImport{}, err
+	}
+	return vmangos.PlanObjectImport(server, string(b))
+}
+
+// ImportObjects writes the game objects of the SQL script at path, with their lists, into the world
+// database and returns their entries.
+func (a *App) ImportObjects(path string) ([]int, error) {
+	server, _, err := a.serverForWrite()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := vmangos.ImportObjects(server, string(b))
+	if err == nil {
+		for _, e := range entries {
+			a.stale.AddObject(uint32(e))
+		}
+		a.forgetStale()
+		a.reloadWorld("ImportObjects", entries...)
+	}
+	return entries, err
+}
+
+// ReadObjectPages reads what game object template entry says when its first page is first: the
+// pages, what else reads them and the object's spawn count, for the Text tab (#139).
+func (a *App) ReadObjectPages(entry, first int) (vmangos.ObjectPages, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return vmangos.ObjectPages{}, err
+	}
+	return vmangos.ReadObjectPages(server, entry, first)
+}
+
+// SavePages writes texts as the pages of the text starting at page first and returns the SQL it
+// ran. The game's page cache forgets the pages it rewrote.
+func (a *App) SavePages(first int, texts []string) (string, error) {
+	server, _, err := a.serverForWrite()
+	if err != nil {
+		return "", err
+	}
+	saved, err := vmangos.SavePages(server, first, texts)
+	if err != nil {
+		return "", err
+	}
+	if len(saved.Changed) > 0 {
+		for _, p := range saved.Changed {
+			a.stale.AddPage(uint32(p))
+		}
+		a.forgetStale()
+		a.reloadWorld("SavePages")
+	}
+	return saved.SQL, nil
+}
+
+// NextPage is the first page_text entry nothing uses yet.
+func (a *App) NextPage() (int, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return 0, err
+	}
+	return vmangos.NextPage(server)
 }
 
 // ObjectModel is the client model a game object display shows ("" for none), for a spawn whose
@@ -164,12 +263,74 @@ func (a *App) SaveCreature(entry, patch int, values map[string]string) (Template
 	if err != nil {
 		return TemplateSaved{}, err
 	}
-	sql, err := vmangos.SaveCreature(server, entry, patch, values)
-	if err == nil {
-		a.stale.AddCreature(uint32(entry))
-		a.forgetStale()
+	return templateSaved(records.SaveCreature(a.recordHost(server, ""), entry, patch, values))
+}
+
+// ExportCreatures asks where to save an SQL script of creatures and writes their creature_template
+// rows and lists there (#938). Returns the path, or "" if cancelled.
+func (a *App) ExportCreatures(entries []int, suggested string) (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errors.New("SQL creature import and export are not supported for LyraCore realms")
 	}
-	return templateSaved(sql, err)
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return "", err
+	}
+	script, err := vmangos.ExportCreatures(server, entries)
+	if err != nil {
+		return "", err
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Creatures", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenCreaturesDialog asks for an SQL script of creatures to import. Returns "" if cancelled.
+func (a *App) OpenCreaturesDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Creatures", Filters: sqlFilters})
+}
+
+// PlanCreatureImport says what importing the creatures of the SQL script at path would write.
+func (a *App) PlanCreatureImport(path string) (vmangos.CreatureImport, error) {
+	if a.LyraCore().URL != "" {
+		return vmangos.CreatureImport{}, errors.New("SQL creature import and export are not supported for LyraCore realms")
+	}
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return vmangos.CreatureImport{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.CreatureImport{}, err
+	}
+	return vmangos.PlanCreatureImport(server, string(b))
+}
+
+// ImportCreatures writes the creatures of the SQL script at path, with their lists, into the world
+// database and returns their entries.
+func (a *App) ImportCreatures(path string) ([]int, error) {
+	if a.LyraCore().URL != "" {
+		return nil, errors.New("SQL creature import and export are not supported for LyraCore realms")
+	}
+	server, _, err := a.serverForWrite()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := vmangos.ImportCreatures(server, string(b))
+	if err == nil {
+		for _, e := range entries {
+			a.stale.AddCreature(uint32(e))
+		}
+		a.forgetStale()
+		a.reloadWorld("ImportCreatures", entries...)
+	}
+	return entries, err
 }
 
 // forgetStale takes the saved templates out of the game's caches now when the game is closed, so a
@@ -181,7 +342,7 @@ func (a *App) forgetStale() {
 		return
 	}
 	if err := sess.ForgetStale(); err != nil {
-		runtime.LogWarning(a.ctx, "The game's cache of changed templates wasn't cleared: "+err.Error())
+		a.logWarning("The game's cache of changed templates wasn't cleared: " + err.Error())
 	}
 }
 
@@ -217,6 +378,9 @@ func (a *App) SaveVendor(entry int, items []vmangos.VendorItem) (TemplateSaved, 
 		return TemplateSaved{}, err
 	}
 	sql, err := vmangos.SaveVendor(server, entry, items)
+	if err == nil {
+		a.reloadWorld("SaveVendor")
+	}
 	return templateSaved(sql, err)
 }
 
@@ -235,7 +399,11 @@ func (a *App) SaveCreatureQuests(entry int, quests vmangos.QuestLists) (string, 
 	if err != nil {
 		return "", err
 	}
-	return vmangos.SaveCreatureQuests(server, entry, quests)
+	res, err := vmangos.SaveCreatureQuests(server, entry, quests)
+	if err == nil {
+		a.reloadWorld("SaveCreatureQuests")
+	}
+	return res, err
 }
 
 // ReadObjectQuests reads the quests a game object template starts and ends, for the game object
@@ -255,7 +423,11 @@ func (a *App) SaveObjectQuests(entry int, quests vmangos.QuestLists) (string, er
 	if err != nil {
 		return "", err
 	}
-	return vmangos.SaveObjectQuests(server, entry, quests)
+	res, err := vmangos.SaveObjectQuests(server, entry, quests)
+	if err == nil {
+		a.reloadWorld("SaveObjectQuests")
+	}
+	return res, err
 }
 
 // SearchQuests lists up to 100 quests whose title has text in it (or whose entry it is).
@@ -276,7 +448,19 @@ func (a *App) ReadQuest(entry int) (vmangos.TemplateRecord, error) {
 	return vmangos.ReadQuest(server, entry)
 }
 
-// TemplateSaved carries SQL or reducer arguments; Refused is a validation failure with a nil error.
+// ReadQuestChain reads quest entry and every quest linked to it, with their givers and enders, for
+// the quest editor's Chain view (#948), in one call.
+func (a *App) ReadQuestChain(entry int) (vmangos.QuestChain, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return vmangos.QuestChain{}, err
+	}
+	return vmangos.ReadQuestChain(server, entry)
+}
+
+// TemplateSaved is what a template's Save did: the SQL it ran (or, for a LyraCore realm, the reducer
+// arguments it sent, Live), or the value it refused (Refused, with a nil error), whose column the
+// editor opens the tab of (#597). Skipped lists the values a realm's save left out.
 type TemplateSaved struct {
 	Live    bool                 `json:"live,omitempty"`
 	Skipped []string             `json:"skipped,omitempty"`
@@ -307,6 +491,7 @@ func (a *App) SaveQuest(entry, patch int, values map[string]string) (TemplateSav
 	if err == nil {
 		a.stale.AddQuest(uint32(entry))
 		a.forgetStale()
+		a.reloadWorld("SaveQuest")
 	}
 	return templateSaved(sql, err)
 }
@@ -318,7 +503,11 @@ func (a *App) CreateQuest(base int, title string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return vmangos.CreateQuest(server, base, title)
+	res, err := vmangos.CreateQuest(server, base, title)
+	if err == nil {
+		a.reloadWorld("CreateQuest")
+	}
+	return res, err
 }
 
 // PlanQuestDelete lists what deleting quest entry removes and leaves dangling, changing nothing.
@@ -340,8 +529,68 @@ func (a *App) DeleteQuest(entry int) (string, error) {
 	if err == nil {
 		a.stale.AddQuest(uint32(entry))
 		a.forgetStale()
+		a.reloadWorld("DeleteQuest")
 	}
 	return sql, err
+}
+
+// ExportQuests asks where to save an SQL script of quests and writes their quest_template rows and
+// givers there (#940). Returns the path, or "" if cancelled.
+func (a *App) ExportQuests(entries []int, suggested string) (string, error) {
+	server, _, err := a.serverAndData()
+	if err != nil {
+		return "", err
+	}
+	script, err := vmangos.ExportQuests(server, entries)
+	if err != nil {
+		return "", err
+	}
+	path, err := a.saveFile(dialogOptions{Title: "Export Quests", DefaultFilename: suggested + ".sql", Filters: sqlFilters})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(script), 0o644)
+}
+
+// OpenQuestsDialog asks for an SQL script of quests to import. Returns "" if cancelled.
+func (a *App) OpenQuestsDialog() (string, error) {
+	return a.openFile(dialogOptions{Title: "Import Quests", Filters: sqlFilters})
+}
+
+// PlanQuestImport says what importing the quests of the SQL script at path would write, and what of
+// it the quest editor's rules refuse.
+func (a *App) PlanQuestImport(path string) (vmangos.QuestImport, error) {
+	server, dataDir, err := a.serverAndData()
+	if err != nil {
+		return vmangos.QuestImport{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return vmangos.QuestImport{}, err
+	}
+	return vmangos.PlanQuestImport(server, dataDir, string(b))
+}
+
+// ImportQuests writes the quests of the SQL script at path, with their givers, into the world
+// database and returns their entries.
+func (a *App) ImportQuests(path string) ([]int, error) {
+	server, dataDir, err := a.serverForWrite()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := vmangos.ImportQuests(server, dataDir, string(b))
+	if err == nil {
+		for _, e := range entries {
+			a.stale.AddQuest(uint32(e))
+		}
+		a.forgetStale()
+		a.reloadWorld("ImportQuests")
+	}
+	return entries, err
 }
 
 // ReadQuestGivers reads the creatures and game objects that start and end a quest.
@@ -360,7 +609,11 @@ func (a *App) SaveQuestGivers(entry int, givers vmangos.QuestGivers, flag []int)
 	if err != nil {
 		return "", err
 	}
-	return vmangos.SaveQuestGivers(server, entry, givers, flag)
+	res, err := vmangos.SaveQuestGivers(server, entry, givers, flag)
+	if err == nil {
+		a.reloadWorld("SaveQuestGivers", flag...)
+	}
+	return res, err
 }
 
 // TemplateNames names item, creature, object or quest templates (kind) by entry, for the quest
@@ -461,7 +714,11 @@ func (a *App) SaveGreeting(entry int, male, female string) (vmangos.GreetingSave
 	if err != nil {
 		return vmangos.GreetingSaved{}, err
 	}
-	return vmangos.SaveGreeting(server, entry, male, female)
+	res, err := vmangos.SaveGreeting(server, entry, male, female)
+	if err == nil {
+		a.reloadWorld("SaveGreeting")
+	}
+	return res, err
 }
 
 // SaveConditionText sets a text a creature template's gossip menu shows under a condition: the row
@@ -471,7 +728,11 @@ func (a *App) SaveConditionText(entry, textID, cond int, male, female string) (v
 	if err != nil {
 		return vmangos.GreetingSaved{}, err
 	}
-	return vmangos.SaveConditionText(server, entry, textID, cond, male, female)
+	res, err := vmangos.SaveConditionText(server, entry, textID, cond, male, female)
+	if err == nil {
+		a.reloadWorld("SaveConditionText")
+	}
+	return res, err
 }
 
 // DeleteConditionText removes the conditioned text row showing npc_text textID from a creature
@@ -481,7 +742,26 @@ func (a *App) DeleteConditionText(entry, textID int) (vmangos.GreetingSaved, err
 	if err != nil {
 		return vmangos.GreetingSaved{}, err
 	}
-	return vmangos.DeleteConditionText(server, entry, textID)
+	res, err := vmangos.DeleteConditionText(server, entry, textID)
+	if err == nil {
+		a.reloadWorld("DeleteConditionText", entry)
+	}
+	return res, err
+}
+
+// SaveAILine sets what one talk line of a creature template's AI says (the Messages tab's "What it
+// says on its own", #160): the line event eventID's script scriptID says with broadcast text textID
+// now says text. Only this creature's event changes; a shared script is copied first.
+func (a *App) SaveAILine(entry, eventID, scriptID, textID int, text string) (vmangos.AILineSaved, error) {
+	server, _, err := a.serverForWrite()
+	if err != nil {
+		return vmangos.AILineSaved{}, err
+	}
+	res, err := vmangos.SaveAILine(server, entry, eventID, scriptID, textID, text)
+	if err == nil {
+		a.reloadWorld("SaveAILine")
+	}
+	return res, err
 }
 
 // SaveGossipOptions replaces the options (the lines a player can pick) of a creature template's
@@ -491,7 +771,11 @@ func (a *App) SaveGossipOptions(entry int, options []vmangos.GossipOption) (vman
 	if err != nil {
 		return vmangos.GreetingSaved{}, err
 	}
-	return vmangos.SaveGossipOptions(server, entry, options)
+	res, err := vmangos.SaveGossipOptions(server, entry, options)
+	if err == nil {
+		a.reloadWorld("SaveGossipOptions", entry)
+	}
+	return res, err
 }
 
 // Factions lists the client's faction templates with their names and how each treats an Alliance
@@ -576,7 +860,69 @@ func (a *App) SaveObjectDisplaySounds(display int, sounds []int) (SoundsSaved, e
 	return SoundsSaved{Changed: err == nil, Waiting: waiting}, err
 }
 
-// A zero base uses defaults; otherwise copy the base template. Returns the allocated entry.
+// OwnDisplay is what OwnObjectDisplay made: the new display, whether the client's row waits for the
+// game to close, whether the server's copy of the table has it, and whether the world server runs
+// (it reads the table at its start).
+type OwnDisplay struct {
+	Display int  `json:"display"`
+	Waiting bool `json:"waiting"`
+	Server  bool `json:"server"`
+	Restart bool `json:"restart"`
+}
+
+// errExternalDisplay is OwnObjectDisplay's errExternal: the external server's copy of the table is out of reach.
+var errExternalDisplay = errors.New("a display of its own goes into the server folder's data, which is off while Meld is connected to an external database (File › Disconnect External Database)")
+
+// OwnObjectDisplay copies game object display display to a new one (#723), so one object's sounds
+// can change without every object of that display: the new GameObjectDisplayInfo.dbc row goes into
+// Meld's patch (at once, or once the game has closed) and, with a server folder set, into the
+// server's copy of the table, which it checks a template's display against. The template is not
+// changed: the game object editor points it at the new display, saved with Save object.
+func (a *App) OwnObjectDisplay(display int) (OwnDisplay, error) {
+	if externalOn() {
+		return OwnDisplay{}, errExternalDisplay
+	}
+	if display <= 0 {
+		return OwnDisplay{}, fmt.Errorf("%d is not a game object display", display)
+	}
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return OwnDisplay{}, err
+	}
+	a.cfgMu.Lock()
+	server := a.cfg.VmangosPath
+	a.cfgMu.Unlock()
+	if a.sandboxed() {
+		// The probes' throwaway client: the server's tables are the real ones, so they are left alone.
+		server = ""
+	}
+	made, err := vmangos.CopyObjectDisplay(dataDir, server, uint32(display))
+	if err != nil {
+		return OwnDisplay{}, err
+	}
+	res := OwnDisplay{Display: int(made.Display)}
+	var also func() error
+	if made.Server != nil {
+		also = func() error {
+			if _, err := vmangos.InstallServerObjectDisplays(server, made.Server); err != nil {
+				return fmt.Errorf("display %d is in the client's patch, but writing it into the server's data failed: %w", made.Display, err)
+			}
+			// The server's collision list is keyed by display (#923): the new one gets its base's.
+			if _, err := vmangos.InstallServerObjectModel(server, uint32(display), made.Display); err != nil {
+				return fmt.Errorf("display %d is in the client's patch and the server's table, but giving it display %d's collision in the server's vmaps failed: %w", made.Display, display, err)
+			}
+			res.Server = true
+			res.Restart = a.worldRunning()
+			return nil
+		}
+	}
+	_, res.Waiting, err = a.installClient(dataDir, []mpq.File{made.Client}, also)
+	vmangos.ForgetObjectDisplays()
+	return res, err
+}
+
+// CreateCreature adds a creature template named name, a copy of template base (or the defaults
+// for 0), and returns its entry.
 func (a *App) CreateCreature(base int, name string) (int, error) {
 	if realm, err := a.lyraRealm(); err != nil {
 		return 0, err
@@ -590,7 +936,7 @@ func (a *App) CreateCreature(base int, name string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return vmangos.CreateCreature(server, base, name)
+	return records.CreateCreature(a.recordHost(server, ""), base, name)
 }
 
 // VMaNGOS is optional for display-use counts; a configured realm must answer the reads.

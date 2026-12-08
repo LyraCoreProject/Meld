@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { trackFullScreen } from './lib/engine/display'
 	import MenuBar from './components/MenuBar.svelte'
 	import Toolbar from './components/Toolbar.svelte'
 	import OptionsBar from './components/OptionsBar.svelte'
@@ -17,21 +18,31 @@
 	let ItemEditor = $state<Component | null>(null)
 	let SpellEditor = $state<Component | null>(null)
 	let IconsWindow = $state<Component | null>(null)
+	let SoundsWindow = $state<Component | null>(null)
+	let CharacterEditor = $state<Component | null>(null)
 	$effect(() => {
-		if (ui.creatureEditor && !CreatureEditor) void import('./components/CreatureEditor.svelte').then((m) => (CreatureEditor = m.default))
-		if (ui.objectEditor && !ObjectEditor) void import('./components/ObjectEditor.svelte').then((m) => (ObjectEditor = m.default))
-		if (ui.questEditor && !QuestEditor) void import('./components/QuestEditor.svelte').then((m) => (QuestEditor = m.default))
-		if (ui.itemEditor && !ItemEditor) void import('./components/ItemEditor.svelte').then((m) => (ItemEditor = m.default))
-		if (ui.spellEditor && !SpellEditor) void import('./components/SpellEditor.svelte').then((m) => (SpellEditor = m.default))
+		if (ui.creatureEditor && !CreatureEditor && !editorInWindow('creature')) void import('./components/CreatureEditor.svelte').then((m) => (CreatureEditor = m.default))
+		if (ui.objectEditor && !ObjectEditor && !editorInWindow('object')) void import('./components/ObjectEditor.svelte').then((m) => (ObjectEditor = m.default))
+		if (ui.questEditor && !QuestEditor && !editorInWindow('quest')) void import('./components/QuestEditor.svelte').then((m) => (QuestEditor = m.default))
+		if (ui.itemEditor && !ItemEditor && !editorInWindow('item')) void import('./components/ItemEditor.svelte').then((m) => (ItemEditor = m.default))
+		if (ui.spellEditor && !SpellEditor && !editorInWindow('spell')) void import('./components/SpellEditor.svelte').then((m) => (SpellEditor = m.default))
 		if (ui.iconsTool && !IconsWindow) void import('./components/IconsWindow.svelte').then((m) => (IconsWindow = m.default))
+		if (ui.soundsTool && !SoundsWindow) void import('./components/SoundsWindow.svelte').then((m) => (SoundsWindow = m.default))
+		if (ui.characterEditor && !CharacterEditor) void import('./components/CharacterEditor.svelte').then((m) => (CharacterEditor = m.default))
 	})
 	import ModelPreviewWindow from './components/ModelPreviewWindow.svelte'
+	import SignSwapWindow from './components/SignSwapWindow.svelte'
 	import CreaturesWorkspace from './components/CreaturesWorkspace.svelte'
-	import DoodadBrushEditor from './components/DoodadBrushEditor.svelte'
+	import DoodadBrushWindow from './components/DoodadBrushWindow.svelte'
+	import EditorWindows from './components/EditorWindows.svelte'
+	import { editorInWindow } from './lib/toolwin/editorHost.svelte'
 	import Inspector from './components/Inspector.svelte'
 	import HistoryWindow from './components/HistoryWindow.svelte'
 	import ScriptWindow from './components/ScriptWindow.svelte'
+	import NodeEditorWindow from './components/NodeEditorWindow.svelte'
 	import FlightPathsWindow from './components/FlightPathsWindow.svelte'
+	import TransportsWindow from './components/TransportsWindow.svelte'
+	import LiftsWindow from './components/LiftsWindow.svelte'
 	import CheckMapWindow from './components/CheckMapWindow.svelte'
 	import TexturePaletteWindow from './components/TexturePaletteWindow.svelte'
 	import MinimapWindow from './components/MinimapWindow.svelte'
@@ -43,6 +54,7 @@
 	import { offerRecovery, startAutosave } from './lib/io/recovery'
 	import { offerFolderSetup } from './lib/io/folderSetup'
 	import { startSessionLog } from './lib/io/sessionLog'
+	import { startDebugLog } from './lib/io/debugLog'
 	import { onMount, untrack } from 'svelte'
 	import { refreshGameClient, watchBenillaBuild } from './lib/io/game'
 	import { initWow } from './lib/wow/api'
@@ -52,16 +64,22 @@
 	import { applyUiScale } from './lib/ui/uiScale'
 	import { bindKeymap, commandFor, syncKeymap } from './lib/ui/commands'
 	import { runCommand } from './lib/ui/runCommand'
+	import { controlKeepsKey, formField, keyRoute } from './lib/ui/keys'
 	import { engineRef } from './lib/state/engineRef'
-	import { EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime'
-	import { AckClose, LyraCore, SetUnsaved } from '../wailsjs/go/main/App'
+	import { EventsOn, WindowSetTitle } from './lib/wails/runtime'
+	import { AckClose, LyraCore, SetUnsaved } from './lib/wails/App'
 	import { setRealmSaves } from './lib/state/saving'
 	import { hasBackend } from './lib/io/backend'
 	import { refreshProjects } from './lib/io/project'
+	import { startWheelValue } from './lib/ui/wheelValue'
 
 	let prefsLoaded = $state(false)
+	const bareFull = $derived(ui.hidePanels && ui.fullScreen)
+	onMount(() => trackFullScreen())
 	onMount(() => {
 		const stopLogFile = startSessionLog()
+		const stopWheelValue = startWheelValue()
+		const debugLog = startDebugLog()
 		void refreshGameClient()
 		void refreshProjects()
 		if (hasBackend())
@@ -86,6 +104,8 @@
 			stopSaving()
 			stopAutosave()
 			stopLogFile()
+			stopWheelValue()
+			void debugLog.then((stop) => stop())
 		}
 	})
 
@@ -109,7 +129,7 @@
 	bindKeymap(() => prefs.keymap)
 	$effect(() => syncKeymap())
 
-	// Preferences › Interface size (#372): the whole page zoomed, before the engine reads the pref for its pixel ratio.
+	// Preferences › General › Interface size (#372): the whole page zoomed, before the engine reads the pref for its pixel ratio.
 	$effect(() => applyUiScale(prefs.uiScale))
 
 	// Object.keys on the reactive prefs reads every key (the session too), so the keys are listed once, untracked.
@@ -120,24 +140,29 @@
 		// this effect, which would re-apply every preference and walk them all for a save (#461).
 		const snapshot = {} as Record<string, unknown>
 		for (const k of prefKeys) snapshot[k] = prefs[k as keyof typeof prefs]
+		// eslint-disable-next-line no-restricted-syntax -- the snapshot holds every key but the session, which applyPrefs does not read
 		engineRef.current?.applyPrefs(snapshot as unknown as typeof prefs)
 		if (prefsLoaded) savePrefs()
 	})
 
 	// A map still on the built-in colour palette gets the default WoW tileset set as
-	// soon as a client is available.
+	// soon as a client is available. Setting the palette leaves the map's dirty flag alone: putting back
+	// the flag read before the await wiped an edit made meanwhile (#779, the autosave probe's first copy).
+	// The effect is keyed on `wantsDefaultPalette` alone (#598), so an edit or a palette change that
+	// keeps it true doesn't fetch again; a result equal to the palette (a client with none of the
+	// tilesets) is not written, since the new array would set it off once more.
 	const isDefaultPalette = (palette: string[]) => palette.every((p) => LAYERS.some((l) => l.swatch === p))
+	const wantsDefaultPalette = $derived(wow.loaded && isDefaultPalette(editor.palette))
 	$effect(() => {
-		if (!wow.loaded || !isDefaultPalette(editor.palette)) return
-		const wasDirty = editor.dirty
+		if (!wantsDefaultPalette) return
 		defaultLayerTextures().then((t) => {
-			if (!isDefaultPalette(editor.palette)) return
+			const cur = editor.palette
+			if (!isDefaultPalette(cur) || (t.length === cur.length && t.every((p, i) => p === cur[i]))) return
 			editor.palette = t
-			editor.dirty = wasDirty
 		})
 	})
 
-	// Preferences › Theme (#49): app.css's light tokens apply under data-theme="light"; System follows
+	// Preferences › General › Theme (#49): app.css's light tokens apply under data-theme="light"; System follows
 	// the desktop and changes with it.
 	$effect(() => {
 		const theme = prefs.theme
@@ -171,38 +196,6 @@
 		if (e.key === 'Alt') e.preventDefault()
 	}
 
-	/** Input types that take no typing: a key on them is not text editing. */
-	const NON_TEXT_INPUTS = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'])
-
-	/** Whether a key's target is a text field, another form control, or neither. */
-	function formField(target: EventTarget | null): 'text' | 'control' | null {
-		const el = target as HTMLElement | null
-		if (!el || !el.tagName) return null
-		if (el.tagName === 'TEXTAREA' || el.isContentEditable) return 'text'
-		if (el.tagName === 'SELECT') return 'control'
-		if (el.tagName === 'INPUT') return NON_TEXT_INPUTS.has((el as HTMLInputElement).type) ? 'control' : 'text'
-		return null
-	}
-
-	/**
-	 * Whether a focused slider, select or checkbox keeps this key for itself. Only the keys it uses are
-	 * its own, so Delete and the tool letters still reach the map while the focus sits on a control
-	 * (after a click on an options-bar checkbox it stays there, #345). Ctrl+Z and Ctrl+Y always reach the map (#127).
-	 */
-	function controlKeepsKey(e: KeyboardEvent): boolean {
-		const k = e.key.toLowerCase()
-		if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) return false
-		if (e.ctrlKey || e.metaKey || e.altKey) return true
-		const el = e.target as HTMLElement
-		if (k === 'delete' || k === 'backspace') return false
-		if (el.tagName === 'SELECT') return true
-		if (k === 'escape') return false
-		if (k === 'enter' || k === ' ' || k === 'tab') return true
-		const type = (el as HTMLInputElement).type
-		if (type === 'range' || type === 'radio') return k.startsWith('arrow') || k === 'home' || k === 'end' || k === 'pageup' || k === 'pagedown'
-		return false
-	}
-
 	function onKeyDown(e: KeyboardEvent) {
 		if (e.key === 'Alt') {
 			e.preventDefault()
@@ -215,22 +208,21 @@
 		if (field === 'text') return
 		if (field === 'control' && controlKeepsKey(e)) return
 		const engine = engineRef.current
-		if (!engine || ui.showNewDialog || ui.dialog) return
-
-		// Over the creature editor only undo and redo reach the map (its spawn edits are undo steps);
-		// the brush editor takes every key (its own Esc closes it).
-		if (ui.brushEditor) return
-		// The preview window (#197) takes every key; its Esc may have closed it before this runs.
-		if (ui.modelPreview || (e.key === 'Escape' && e.defaultPrevented)) return
-		// Esc closes the inspector alone; the selection stays.
-		if (e.key === 'Escape' && ui.inspector) {
+		const route = keyRoute(e, {
+			blocked: !engine || ui.showNewDialog || !!ui.dialog || ui.signSwap,
+			brushEditor: ui.brushEditor && !ui.brushEditorWindow,
+			modelPreview: !!ui.modelPreview,
+			inspector: ui.inspector,
+			databaseEditor: !!(ui.questEditor || ui.itemEditor || ui.spellEditor || ui.iconsTool || ui.soundsTool || ui.characterEditor),
+			spawnEditor: !!(ui.creatureEditor || ui.objectEditor),
+		})
+		if (!engine || route === 'none') return
+		if (route === 'closeInspector') {
 			ui.inspector = false
 			e.preventDefault()
 			return
 		}
-		// The quest, item and spell editors and the Icons tool have no undo steps of their own (their Save writes the database), and no key reaches the map.
-		if (ui.questEditor || ui.itemEditor || ui.spellEditor || ui.iconsTool) return
-		if (ui.creatureEditor || ui.objectEditor) {
+		if (route === 'undoRedo') {
 			const id = commandFor(e, true)
 			if (id === 'undo' || id === 'redo') {
 				runCommand(id)
@@ -268,8 +260,10 @@
 
 <svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onbeforeunload={onBeforeUnload} />
 
-<div class="app" class:bare={ui.hidePanels}>
-	<MenuBar />
+<div class="app" class:bare={ui.hidePanels} class:no-menu={bareFull}>
+	{#if !bareFull}
+		<MenuBar />
+	{/if}
 	{#if !ui.hidePanels}
 		<OptionsBar />
 	{/if}
@@ -295,7 +289,10 @@
 <Inspector />
 <HistoryWindow />
 <ScriptWindow />
+<NodeEditorWindow />
 {#if ui.flightPaths}<FlightPathsWindow />{/if}
+{#if ui.transports}<TransportsWindow />{/if}
+{#if ui.lifts}<LiftsWindow />{/if}
 <CheckMapWindow />
 <TexturePaletteWindow />
 <MinimapWindow />
@@ -307,8 +304,12 @@
 {#if ItemEditor}{@const Editor = ItemEditor}<Editor />{/if}
 {#if SpellEditor}{@const Editor = SpellEditor}<Editor />{/if}
 {#if IconsWindow}{@const Editor = IconsWindow}<Editor />{/if}
+{#if SoundsWindow}{@const Editor = SoundsWindow}<Editor />{/if}
+{#if CharacterEditor}{@const Editor = CharacterEditor}<Editor />{/if}
 <ModelPreviewWindow />
-<DoodadBrushEditor />
+{#if ui.signSwap}<SignSwapWindow />{/if}
+<DoodadBrushWindow />
+<EditorWindows />
 <AppDialogs />
 <SavingBar />
 <ContextMenu />
@@ -320,12 +321,18 @@
 <style>
 	.app {
 		display: grid;
+		/* A bare grid's column is auto: a long status line (nowrap) widened it past the window and pushed the dock and canvas aside (#770). */
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto auto 1fr auto;
 		height: 100%;
 	}
 	/* With the panels hidden (Tab) the viewport takes the window below the menu bar. */
 	.app.bare {
 		grid-template-rows: auto 1fr;
+	}
+	/* Full screen with the panels hidden also drops the menu bar: nothing but the 3D view (#1086). */
+	.app.no-menu {
+		grid-template-rows: 1fr;
 	}
 	.main {
 		display: grid;

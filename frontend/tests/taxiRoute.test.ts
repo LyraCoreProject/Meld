@@ -1,8 +1,9 @@
 // Run with: bun test tests/taxiRoute.test.ts
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { isNear } from './support/near.ts'
 import * as THREE from 'three'
-import { airPoint, CRUISE_HEIGHT, defaultRoute, flightAt, flightSeconds, FLIGHT_SPEED, rayNearSegment, routeLines, segmentLengths, splinePoint } from '../src/lib/world/taxiRoute.ts'
+import { airPoint, CRUISE_HEIGHT, defaultRoute, flightAt, flightSeconds, FLIGHT_SPEED, longestRun, mapRuns, rayNearSegment, routeLines, segmentLengths, splinePoint } from '../src/lib/world/taxiRoute.ts'
 import { stopColor, TaxiLayer, underground } from '../src/lib/world/TaxiLayer.ts'
 
 const line = [
@@ -10,7 +11,6 @@ const line = [
 	{ x: 100, y: 0, z: 0 },
 	{ x: 200, y: 0, z: 0 },
 ]
-const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps
 
 test('the spline passes through every point and keeps a straight line straight', () => {
 	const bent = [
@@ -24,22 +24,22 @@ test('the spline passes through every point and keeps a straight line straight',
 		splinePoint(bent, s, 0, out)
 		assert.deepEqual(out, bent[s])
 		splinePoint(bent, s, 1, out)
-		assert.ok(near(out.x, bent[s + 1].x) && near(out.y, bent[s + 1].y) && near(out.z, bent[s + 1].z))
+		assert.ok(isNear(out.x, bent[s + 1].x) && isNear(out.y, bent[s + 1].y) && isNear(out.z, bent[s + 1].z))
 	}
 	splinePoint(line, 0, 0.5, out)
-	assert.ok(near(out.y, 0) && near(out.z, 0) && out.x > 0 && out.x < 100)
+	assert.ok(isNear(out.y, 0) && isNear(out.z, 0) && out.x > 0 && out.x < 100)
 })
 
 test("a flight's time is its curve's length at 32 yd/s, timed segment by segment", () => {
 	const lengths = segmentLengths(line)
 	assert.equal(lengths.length, 2)
-	assert.ok(near(lengths[0] + lengths[1], 200, 1e-6))
-	assert.ok(near(flightSeconds(line), 200 / FLIGHT_SPEED))
+	assert.ok(isNear(lengths[0] + lengths[1], 200, 1e-6))
+	assert.ok(isNear(flightSeconds(line), 200 / FLIGHT_SPEED))
 	const out = { x: 0, y: 0, z: 0 }
 	assert.equal(flightAt(line, lengths, 0, out), true)
 	assert.deepEqual(out, line[0])
 	assert.equal(flightAt(line, lengths, 100 / FLIGHT_SPEED, out), true)
-	assert.ok(near(out.x, 100, 1e-6))
+	assert.ok(isNear(out.x, 100, 1e-6))
 	assert.equal(flightAt(line, lengths, 10, out), false)
 	assert.deepEqual(out, line[2])
 })
@@ -69,7 +69,7 @@ test('a click puts a point on the level of the one before, or above the ground i
 	const origin = { x: 0, y: 100, z: 0 }
 	const down = new THREE.Vector3(1, -1, 0).normalize()
 	const level = airPoint(origin, down, 60, null)
-	assert.ok(level && near(level.x, 40) && level.y === 60 && near(level.z, 0))
+	assert.ok(level && isNear(level.x, 40) && level.y === 60 && isNear(level.z, 0))
 	// The ground (at y 80) comes before the level at 60: the point goes 10 yd over it.
 	assert.deepEqual(airPoint(origin, down, 60, { x: 20, y: 80, z: 0 }), { x: 20, y: 90, z: 0 })
 	// Looking up at a lower level never meets it.
@@ -144,7 +144,7 @@ test('TaxiLayer.set redraws only what differs from the last call (#588)', () => 
 		const n = net()
 		edit?.(n)
 		drawn.length = 0
-		L.set(n.stops, n.routes, 36, 49, pick, ground)
+		L.set(n.stops, n.routes, { x: 36, y: 49 }, pick, ground)
 		return [...drawn].filter((d) => d !== 'drawPicked' || !drawn.includes('drawRoutes'))
 	}
 	assert.deepEqual(set({ stop: null, route: 7, point: -1 }), ['drawStops', 'drawRoutes'])
@@ -184,7 +184,55 @@ test('TaxiLayer.set redraws only what differs from the last call (#588)', () => 
 	)
 	// A new block or ground draws everything again.
 	drawn.length = 0
-	L.set(L.stops, L.routes, 37, 49, L.pick, ground)
+	L.set(L.stops, L.routes, { x: 37, y: 49 }, L.pick, ground)
 	assert.ok(drawn.includes('drawStops') && drawn.includes('drawRoutes'))
+	L.dispose()
+})
+
+test("mapRuns cuts a route into its runs of points on one map, as a boat's path crosses to another (#980)", () => {
+	const pts = [{ mapId: 0 }, { mapId: 0 }, { mapId: 1 }, { mapId: 1 }, { mapId: 0 }, {}]
+	assert.deepEqual(mapRuns(pts, 0), [
+		[0, 1],
+		[4, 5],
+	])
+	assert.deepEqual(mapRuns(pts, 1), [[2, 3], [5]])
+	assert.deepEqual(mapRuns(pts, 2), [[5]])
+	assert.deepEqual(mapRuns(pts, null), [[0, 1, 2, 3, 4, 5]])
+	const named = [
+		{ mapId: 0, x: 1 },
+		{ mapId: 1, x: 2 },
+		{ mapId: 1, x: 3 },
+	]
+	assert.deepEqual(
+		longestRun(named, 1).map((p) => p.x),
+		[2, 3],
+	)
+	assert.deepEqual(longestRun(named, 5), [])
+})
+
+test("TaxiLayer draws, marks and picks only the open map's points of a route (#980)", () => {
+	const L = new TaxiLayer()
+	// Menethil to Theramore's shape: points on map 0, then on map 1 in Kalimdor's coordinates.
+	const route = {
+		id: 292,
+		from: 1,
+		to: 2,
+		points: [
+			{ mapId: 0, x: 10, y: 20, z: 40 },
+			{ mapId: 0, x: 200, y: 20, z: 40 },
+			{ mapId: 1, x: -4300, y: -5700, z: 40 },
+			{ mapId: 1, x: -4400, y: -5800, z: 40 },
+		],
+	}
+	L.set([], [route], null, { stop: null, route: 292, point: 1 }, () => 0, 0)
+	assert.deepEqual(L.marked, [0, 1])
+	const picked = (L.group.children.find((c) => c instanceof THREE.LineSegments && c.renderOrder === 10 && (c.material as THREE.LineBasicMaterial).vertexColors) as THREE.LineSegments).geometry
+	const pos = picked.getAttribute('position')
+	const home = L.editor(route.points[0])
+	for (let i = 0; i < pos.count; i++) assert.ok(Math.hypot(pos.getX(i) - home.x, pos.getZ(i) - home.z) < 300, "no piece reaches the other map's points")
+	assert.ok(pos.count > 0)
+	// On map 1 only its own two points are marked, by their index in the route.
+	L.set([], [route], null, { stop: null, route: 292, point: -1 }, () => 0, 1)
+	assert.deepEqual(L.marked, [2, 3])
 	L.dispose()
 })

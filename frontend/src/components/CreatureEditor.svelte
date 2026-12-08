@@ -1,12 +1,19 @@
 <script lang="ts">
 	import { forgetCreatureTemplates } from './SpawnBrowser.svelte'
+	import { untrack } from 'svelte'
 	import { editor, setStatus, ui } from '../lib/state/editor.svelte'
-	import { engineRef } from '../lib/state/engineRef'
-	import { CreateCreature, ModelAnimations, ReadCreature, SaveCreature, SpawnLook } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
+	import { shareForget } from '../lib/toolwin/editorPage'
+	import type { SlotTarget } from '../lib/toolwin/editors'
+	import { mapActions, selectSpawnOnMap, spawnFieldsView } from '../lib/toolwin/spawnFieldsHost.svelte'
+	import { GUEST_TEMPLATE_REASON } from '../lib/session/peers'
+	import { CreateCreature, ExportCreatures, ImportCreatures, ModelAnimations, OpenCreaturesDialog, PlanCreatureImport, ReadCreature, SaveCreature, SpawnLook } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
 	import { TemplateEditor, checkRefused } from '../lib/ui/templateEditor.svelte'
-	import { fieldGroups, withBit } from '../lib/world/creatureFields'
-	import { creatureTemplateOf, selectSpawn } from '../lib/world/spawnEdits'
+	import { focusField } from '../lib/ui/focusField'
+	import { askImport as planImport, carriedText, exportRow, runImport } from '../lib/ui/templateIo'
+	import { CREATURE_FIELD_TABS, creatureTabOfGroup, fieldGroups, withBit, type CreatureFieldTab } from '../lib/world/creatureFields'
+	import { creatureTemplateOf } from '../lib/world/spawnEdits'
 	import { spawnKey } from '../lib/world/SpawnLayer'
 	import { levelText, npcRoles, rankName } from '../lib/world/spawnInfo'
 	import CreaturePreview from './CreaturePreview.svelte'
@@ -19,7 +26,20 @@
 	import SpellsTab from './SpellsTab.svelte'
 	import TemplateFields from './TemplateFields.svelte'
 
-	type Tab = 'spawn' | 'creature' | 'looks' | 'spells' | 'shop' | 'quests' | 'messages'
+	// The creature editor: one creature full screen. The left shows it big and animated; the right
+	// edits the spawn it was opened from (each change an undo step, saved with the region's spawns)
+	// and its creature template, every column of creature_template, saved to the world database with
+	// Save. A new creature starts here too, from scratch or as a copy.
+
+	// In the desktop app it opens as its own OS window (#915, components/toolwin/EditorToolWindow.svelte),
+	// which runs it whole on that page's own `ui.creatureEditor` and is told here when it has unsaved
+	// changes. What it does on the map goes through mapActions (lib/toolwin/spawnFieldsHost.svelte.ts):
+	// in its window each is a command the main page runs, so a spawn edit or a saved template applied to
+	// the spawns is an undo step of the main page's History; the spawn it shows is the main page's selected one.
+	let { onunsaved }: { onunsaved?: (unsaved: boolean) => void } = $props()
+	const map = mapActions()
+
+	type Tab = 'spawn' | CreatureFieldTab | 'looks' | 'spells' | 'shop' | 'quests' | 'messages'
 
 	const target = $derived(ui.creatureEditor)
 	/** The spawn the editor was opened from, as the panel's copy of it; null once another is selected. */
@@ -68,6 +88,47 @@
 	const saved = $derived(ed.saved)
 	const changes = $derived(ed.changes)
 	const changeCount = $derived(ed.changeCount)
+	const unsaved = $derived(ed.unsaved)
+	$effect(() => onunsaved?.(unsaved))
+
+	/** Opens the editor on `t` (its window was opened again on another creature or spawn), asking about unsaved changes first. */
+	export function openTarget(t: SlotTarget) {
+		const next = { key: t.key ?? null, entry: t.entry, ...(t.field ? { field: t.field } : {}) }
+		if (!target) ui.creatureEditor = next
+		else if (target.key !== next.key || target.entry !== next.entry) ed.leave(() => (ui.creatureEditor = next))
+		else if (t.field) wantField = t.field
+	}
+
+	// Opened on a column (File › Check Map's Edit, #951): once its template is read, the tab that holds
+	// the column (Looks for the Looks group, else the field tab of its group), scrolled to its field.
+	let wantField = $state<string | null>(null)
+	$effect(() => {
+		const f = target?.field
+		if (f) untrack(() => (wantField = f))
+	})
+	$effect(() => {
+		const col = wantField
+		if (!col || !record || record.entry !== target?.entry) return
+		untrack(() => {
+			wantField = null
+			const title = groups.find((g) => g.fields.some((f) => f.col === col))?.title
+			tab = title ? (creatureTabOfGroup(title) ?? 'looks') : 'creature'
+			focusField(col)
+		})
+	})
+
+	/** Closes the editor, asking first with unsaved changes: its window's own close button (#915). */
+	export function askClose() {
+		ed.close()
+	}
+
+	/** Forgets the creature displays the display pickers list and the templates the spawn browser lists, here and in the main page. */
+	function forgetDisplays() {
+		forgetCreatureDisplays()
+		forgetCreatureTemplates()
+		shareForget({ creatureDisplays: true, creatureTemplates: true })
+	}
+	// A LyraCore realm's skinning loot is its own row, not a loot template to pick.
 	const groups = $derived(record ? fieldGroups(record.columns.map((c) => c.name)).map((g) => ({ ...g, fields: g.fields.map((f) => (realm && f.col === 'skinning_loot_id' ? { ...f, ref: undefined, own: undefined } : f)) })) : [])
 	const columnKind = $derived(new Map((record?.columns ?? []).map((c) => [c.name, c])))
 
@@ -137,14 +198,17 @@
 		const r = record
 		if (!r || changeCount === 0) return
 		void ed.save('Saving the creature', async () => {
+			if (spawnFieldsView().guestMap) throw new Error(GUEST_TEMPLATE_REASON)
 			const before = { ...saved }
 			const result = checkRefused(await SaveCreature(r.entry, r.patch, changes))
 			if (result.live && !(await ed.load(r.entry))) throw new Error('Creature saved, but reading it back failed. Reload before editing again.')
-			forgetCreatureDisplays()
-			forgetCreatureTemplates()
+			forgetDisplays()
 			ed.markSaved()
-			await engineRef.current?.applyCreatureTemplate(r.entry, values, before)
-			ed.note = `Saved ${values.name} (entry ${r.entry}). ${result.live ? 'Live now. Meld clears the local creature cache for the next launch.' : 'Restart the world server and the game to see it in the game.'}${result.skipped?.length ? ` Not written: ${result.skipped.join('; ')}.` : ''}`
+			await map.applyCreatureTemplate(r.entry, $state.snapshot(values), before)
+			const skipped = result.skipped?.length ? ` Not written: ${result.skipped.join('; ')}.` : ''
+			ed.note = result.live
+				? `Saved ${values.name} (entry ${r.entry}) to the realm. Live now. Meld clears the local creature cache for the next launch.${skipped}`
+				: `Saved ${values.name} (entry ${r.entry}) to the world database. ${SERVER_RELOADS} Restart the game to see it there.${skipped}`
 			setStatus(ed.note, 10000)
 		})
 	}
@@ -164,8 +228,7 @@
 
 	function place() {
 		if (!record) return
-		ui.placeCreature = creatureTemplateOf(record.entry, values)
-		editor.tool = 'select'
+		map.placeCreature(creatureTemplateOf(record.entry, $state.snapshot(values)))
 		ed.close(true)
 		setStatus(`Click the ground to place ${values.name}. Shift+click places more; Esc stops.`, 10000)
 	}
@@ -174,13 +237,13 @@
 	function startNew() {
 		ed.leave(() => {
 			ed.close(true)
-			ui.creatures = true
+			map.openCreatures()
 		})
 	}
 	/** A pool mate or formation member was picked: the editor moves to it, once unsaved changes are dealt with. */
 	function switchTo(o: vmangos.WorldSpawn) {
 		ed.leave(() => {
-			selectSpawn(o)
+			selectSpawnOnMap(o)
 			ui.creatureEditor = { key: spawnKey(o), entry: o.entry }
 		})
 	}
@@ -198,8 +261,7 @@
 		ed.error = ''
 		try {
 			const entry = await CreateCreature(record.entry, name)
-			forgetCreatureDisplays()
-			forgetCreatureTemplates()
+			forgetDisplays()
 			copying = false
 			ui.creatureEditor = { key: null, entry }
 			setStatus(`Copied to creature ${entry}, ${name}. Edit it, save, then place it.`, 8000)
@@ -229,10 +291,55 @@
 	function setField(col: string, v: string) {
 		values[col] = v
 	}
+
+	// Export and import (#938): SQL scripts of creature_template rows with each creature's shop and the
+	// quests it starts and ends (internal/vmangos/creaturescripts.go).
+	function exportCreature() {
+		if (record) void exportRow(ed, { kind: 'creature', entry: record.entry, name: saved.name ?? '', unsaved, write: ExportCreatures })
+	}
+
+	/** An import being confirmed: the script's path and what it writes. */
+	let plan = $state<{ path: string; plan: vmangos.CreatureImport } | null>(null)
+	let importing = $state(false)
+
+	function askImport() {
+		copying = false
+		planImport(ed, { pick: OpenCreaturesDialog, plan: PlanCreatureImport, set: (p) => (plan = p) })
+	}
+
+	function confirmImport() {
+		if (!plan) return
+		const { path } = plan
+		void runImport(ed, {
+			run: () => ImportCreatures(path),
+			clear: () => (plan = null),
+			forget: () => forgetDisplays(),
+			open: target?.entry,
+			openEntry: (entry) => {
+				// The open creature's tabs read their rows again: the import replaced its lists and the
+				// template's spell list and gossip menu.
+				if (entry === target?.entry) {
+					spellsTab?.revert()
+					shopTab?.revert()
+					questsTab?.revert()
+					messagesTab?.revert()
+				}
+				ui.creatureEditor = { key: entry === target?.entry ? target.key : null, entry }
+			},
+			note: (entries) => `Imported ${entries.length} ${entries.length === 1 ? 'creature' : 'creatures'} into the world database. ${SERVER_RELOADS} Spawns on the map show the change once the region is read again.`,
+			status: 10000,
+			busy: (b) => (importing = b),
+		})
+	}
+
+	/** A list the import replaces, as the plan bar says it. */
+	function listText(l: vmangos.ListImport): string {
+		return `${l.what} of ${l.entry} (${l.rows}${l.had ? `, replacing ${l.had}` : ''})`
+	}
 </script>
 
 {#if target}
-	<EditorFrame {ed} label="Creature editor" z={150} {unsavedText} blocked={() => !!ui.questEditor}>
+	<EditorFrame {ed} kind="creature" label="Creature editor" z="editor" {unsavedText} blocked={() => !!ui.questEditor}>
 		{#snippet title()}
 			{#if target.entry > 0}
 				<h2>{values.name || saved.name || 'Creature'}{values.subname ? ` <${values.subname}>` : ''}</h2>
@@ -245,7 +352,10 @@
 			{/if}
 		{/snippet}
 		{#snippet actions()}
+			<button onclick={startNew} title="Open the creature guide">New creature</button>
+			<button onclick={askImport} title="Read creatures, with their shops and quests, from an SQL script into the world database">Import…</button>
 			{#if record}
+				<button onclick={exportCreature} title="Write this creature, with its shop and quests, to an SQL script">Export…</button>
 				<button disabled={!record || ed.saving} onclick={place} title="Place this creature in the region">Place in world</button>
 				<button disabled={!record || ed.saving || copying} onclick={startCopy} title="Make a new creature with this one's looks, stats, loot and AI">Copy this creature</button>
 				<button disabled={changeCount === 0 || ed.saving} onclick={() => ed.revert()}>Revert</button>
@@ -260,6 +370,38 @@
 					<input type="text" maxlength="100" placeholder="Name of the copy" bind:value={copyName} onkeydown={(e) => e.key === 'Enter' && copyCreature()} />
 					<button class="active" disabled={!copyName.trim() || creating} onclick={copyCreature}>{creating ? 'Copying…' : 'Make copy'}</button>
 					<button onclick={() => (copying = false)}>Cancel</button>
+				</div>
+			{/if}
+			{#if plan}
+				{@const rows = plan.plan.creatures}
+				<div class="bar warn plan">
+					<div class="what">
+						<strong>Import {rows.length} creature {rows.length === 1 ? 'row' : 'rows'} into the world database?</strong>
+						<span>
+							{rows
+								.slice(0, 12)
+								.map((c) => `${c.name || 'creature'} (${c.entry}${c.patch ? `, patch ${c.patch}` : ''}${c.exists ? ', replaces it' : ', new'})`)
+								.join('; ')}{rows.length > 12 ? `; and ${rows.length - 12} more` : ''}.
+						</span>
+						{#if plan.plan.lists?.length}
+							<span>Replaces the lists: {plan.plan.lists.slice(0, 12).map(listText).join('; ')}{plan.plan.lists.length > 12 ? `; and ${plan.plan.lists.length - 12} more` : ''}.</span>
+						{:else}
+							<span>The script carries no shop or quest lists: the creatures keep theirs.</span>
+						{/if}
+						{#if plan.plan.carried?.length}<span>{carriedText(plan.plan.carried)}</span>{/if}
+						{#if plan.plan.missingItems?.length}<span>Items this world database lacks, which the shops then list but the server leaves out: {plan.plan.missingItems.join(', ')}. Import them first (Tools › Items).</span>{/if}
+						{#if plan.plan.missingQuests?.length}<span>Quests this world database lacks, which the server leaves out: {plan.plan.missingQuests.join(', ')}.</span>{/if}
+						{#if plan.plan.others}<span
+								>{plan.plan.others} list {plan.plan.others === 1 ? 'statement or row is' : 'statements and rows are'} of creatures the script has no template of, or of loot, menus or texts no template names, and left out.</span
+							>{/if}
+						{#if plan.plan.skipped}<span
+								>{plan.plan.skipped} other {plan.plan.skipped === 1 ? 'statement is' : 'statements are'} left out: only creature_template rows, shops, quest lists and what the templates name by ID are imported.</span
+							>{/if}
+						{#if plan.plan.unknown?.length}<span>Columns this server's tables lack are left out: {plan.plan.unknown.join(', ')}.</span>{/if}
+						<span>A replaced creature or list can't be brought back, unless you exported it first.</span>
+					</div>
+					<button onclick={() => (plan = null)}>Cancel</button>
+					<button class="active" disabled={importing} onclick={confirmImport}>{importing ? 'Importing…' : 'Import'}</button>
 				</div>
 			{/if}
 		{/snippet}
@@ -293,14 +435,13 @@
 				<nav class="tabs">
 					{#if spawn}<button class:on={tab === 'spawn'} onclick={() => (tab = 'spawn')}>This spawn</button>{/if}
 					{#if record}
-						<button class:on={tab === 'creature'} onclick={() => (tab = 'creature')}>Creature</button>
+						{#each CREATURE_FIELD_TABS as t (t.id)}<button class:on={tab === t.id} onclick={() => (tab = t.id)}>{t.title}</button>{/each}
 						<button class:on={tab === 'looks'} onclick={() => (tab = 'looks')}>Looks</button>
 						<button class:on={tab === 'spells'} onclick={() => (tab = 'spells')}>Spells</button>
 						<button class:on={tab === 'shop'} onclick={() => (tab = 'shop')}>Shop</button>
 						<button class:on={tab === 'quests'} onclick={() => (tab = 'quests')}>Quests</button>
 						<button class:on={tab === 'messages'} onclick={() => (tab = 'messages')}>Messages</button>
 					{/if}
-					<button onclick={startNew} title="Open the creature guide">New creature</button>
 				</nav>
 
 				<div class="scroll">
@@ -320,14 +461,14 @@
 							</select>
 							<span class="dim">Hover a tile to see it big on the left.</span>
 						</div>
-						<DisplayPicker selected={Number(values[slot === 0 ? 'mount_display_id' : `display_id${slot}`]) || 0} onpick={useDisplay} onhover={(d) => (hoveredDisplay = d)} />
+						<DisplayPicker fill selected={Number(values[slot === 0 ? 'mount_display_id' : `display_id${slot}`]) || 0} onpick={useDisplay} onhover={(d) => (hoveredDisplay = d)} />
 						<h3>Displays</h3>
 						{#if realm}<p>Scales are absolute. Equipment templates are not available on a LyraCore realm.</p>{/if}
 						{#each groups.filter((g) => g.title === 'Looks') as g (g.title)}
 							<TemplateFields fields={g.fields} {values} columns={columnKind} {changes} onset={setField} entry={record.entry} />
 						{/each}
 					{:else if record}
-						{#each groups.filter((g) => g.title !== 'Looks') as g (g.title)}
+						{#each groups.filter((g) => creatureTabOfGroup(g.title) === (tab === 'spawn' ? 'creature' : tab)) as g (g.title)}
 							<h3>{g.title}</h3>
 							<TemplateFields fields={g.fields} {values} columns={columnKind} {changes} onset={setField} entry={record.entry} />
 						{/each}
@@ -335,7 +476,7 @@
 						<p class="dim">Loading the creature…</p>
 					{/if}
 					{#if record && target.entry > 0}
-						<div hidden={tab !== 'spells'}>
+						<div class="fill" hidden={tab !== 'spells'}>
 							<SpellsTab {realm} bind:this={spellsTab} entry={record.entry} onsaved={spellsSaved} bind:dirty={spellsDirty} />
 						</div>
 						<div hidden={tab !== 'shop'}>
@@ -364,6 +505,12 @@
 {/if}
 
 <style>
+	.bar.plan .what {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
 	.left {
 		flex: 1;
 		min-width: 0;
@@ -389,9 +536,9 @@
 		gap: 6px;
 	}
 	.right {
-		/* One width on every tab, so the preview beside it never moves. */
+		/* One width on every tab, so the preview beside it never moves; wide enough for the tab bar on one row (#1024). */
 		flex: none;
-		width: min(560px, calc(45 * var(--vw)));
+		width: min(720px, calc(52 * var(--vw)));
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
@@ -412,6 +559,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+	/* The Spells tab fills the page, its spell search taking the height left (#1024); [hidden] keeps it out when another tab is on. */
+	.fill:not([hidden]) {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
 	}
 	h3 {
 		margin: 8px 0 0;

@@ -6,7 +6,7 @@ const P = {
 	},
 
 	/**
-	 * The benchmark scene (docs/TESTS.md, "Measuring performance"): Northshire, over the abbey. Its view is
+	 * The benchmark scene: Northshire, over the abbey. Its view is
 	 * an orbit 60 yd out, so it turns Follow the Ground on: with the default flying camera the target is
 	 * the camera itself, down on the ground (#256).
 	 */
@@ -16,7 +16,7 @@ const P = {
 	 * Points every client read and write at a fresh throwaway copy of the client (#368), so a probe can press
 	 * what writes Meld's patch: the copy's archives are links to the real ones and its patch a copy, made
 	 * again at each call. Throws when it can't, so a probe never writes the real client by mistake. Returns
-	 * `{ dataDir, realPatch }`. The runner ends it after the probe; `P.endSandbox()` ends it sooner and says
+	 * `{ dataDir, realPatch }`: the throwaway Data folder and the real patch's stamp (`{ size, modTime }`, not its path; the real client's folder is `WowStatus().path`, read before the sandbox starts). The runner ends it after the probe; `P.endSandbox()` ends it sooner and says
 	 * whether the real patch kept its size and time (`realUnchanged`). While it is on, nothing closes the
 	 * game, starts the servers or writes the server's tables (they answer with an error).
 	 */
@@ -33,6 +33,41 @@ const P = {
 		return await window.go.main.App.EndClientSandbox()
 	},
 
+	/**
+	 * Why the server's movement maps can't be read at client tile (x, y) of map `map` (/wow/navtile,
+	 * vmangos.NavTile), or '' when they can: no VMaNGOS folder is set, or its data/mmaps has no tile
+	 * there. A probe that needs them returns `{ ok: true, skipped: reason }` rather than failing as if the
+	 * navmesh were wrong (#427). A tile that is there but unreadable is not a skip: the probe fails on it.
+	 */
+	async noMmaps(map, x, y) {
+		const r = await fetch(`/wow/navtile?map=${map}&x=${x}&y=${y}`)
+		if (r.status === 412) return 'no VMaNGOS folder is set'
+		if (r.status !== 404) return ''
+		return `no mmaps at ${await window.go.main.App.VmangosPath()} (data/mmaps, map ${map} tile ${x}_${y})`
+	},
+
+	/**
+	 * Writes the active region tab's region edit, as the page sends it to RegionPending and SaveRegion (paint, effects,
+	 * headers, liquids and all), to `path` as JSON, and returns the path (#1034). The edit is taken again until two in a
+	 * row match, since the paint and chunk headers settle some frames after a tab opens. Then
+	 * `go run ./cmd/meldtool region-diff <path> <Data folder>` names, per tile, the inputs that make it differ from the
+	 * client's copy. A path in the throwaway client's scratch folder (`P.sandboxFile`) keeps the real disk clean.
+	 */
+	async dumpRegionEdit(path) {
+		const compileIo = await P.app('/src/lib/io/compile.ts')
+		const region = P.e.activeRegion()
+		if (!region) throw new Error('P.dumpRegionEdit: no region tab is active')
+		let last = ''
+		for (let i = 0; i < 40; i++) {
+			const now = JSON.stringify(compileIo.regionEdit(P.e, region))
+			if (now === last) break
+			last = now
+			await P.frames(10)
+		}
+		await window.go.main.App.WriteTextFile(path, last)
+		return path
+	},
+
 	/** Writes bytes (a Uint8Array or a Blob) as a file of the throwaway client's scratch folder, for a binding that reads a file the user picked; returns its path. */
 	async sandboxFile(name, bytes) {
 		if (bytes instanceof Blob) bytes = new Uint8Array(await bytes.arrayBuffer())
@@ -41,15 +76,13 @@ const P = {
 		return await window.go.main.App.SandboxWriteFile(name, btoa(bin))
 	},
 
-	/** The open dialog with this accessible name: `aria-label`, or the text of its `aria-labelledby` heading (Modal, #369). Null when none. */
+	/**
+	 * The open Modal dialog with this heading, found through the F8 `data-ui="Modal"` attribute and its `h2`, not through aria
+	 * attributes, which accessibility work moves (#415, after #369 broke the Zones dialog probe). Returns the `.dialog` element; null when none.
+	 */
 	dialog(name) {
-		return (
-			[...document.querySelectorAll('[role=dialog]')].find((d) => {
-				if (d.getAttribute('aria-label') === name) return true
-				const id = d.getAttribute('aria-labelledby')
-				return !!id && document.getElementById(id)?.textContent.trim() === name
-			}) ?? null
-		)
+		const h = [...document.querySelectorAll('[data-ui="Modal"] header h2')].find((e) => e.textContent.trim() === name)
+		return h?.closest('.dialog') ?? null
 	},
 
 	/** An app module by path, through the URL the page loaded it from (a bare path gives a second copy). */
@@ -66,11 +99,15 @@ const P = {
 	/**
 	 * The runner calls this before every probe: Flying View, the camera the probes were written for (the
 	 * app's default before #750, which made Orbit View the default). A probe that wants Orbit View sets
-	 * `cameraFollowGround: true` (its scene's prefs, as `P.BENCH` does, or the pref itself).
+	 * `cameraFollowGround: true` (its scene's prefs, as `P.BENCH` does, or the pref itself). And no world
+	 * around a region (View › World Around the Block, #15, on by default): the regions the probes were
+	 * written for drew only their block, and `bench`'s counts are the block's; a probe of the world
+	 * around sets `worldAround: true` itself (`world-around`).
 	 */
 	async flyingStart() {
 		const { prefs } = await P.state()
 		prefs.cameraFollowGround = false
+		prefs.worldAround = false
 		await P.frames(1)
 	},
 
@@ -95,15 +132,90 @@ const P = {
 	},
 
 	/**
+	 * Frames a spawn of the loaded region in view (#983): `which` is a spawn of `doc.spawnLayer.spawns` or a
+	 * name searched there (first match, a monster before an object; a case-insensitive substring). With no
+	 * spawns loaded (or none by that name) it loads `P.BENCH`'s region (Northshire) first. The camera is set
+	 * through a scene line, so Follow the Ground applies (the target is on the spawn; `distance` and `pitch`
+	 * are the scene's), and `hideObjects` (default on) turns Show > Objects off so no tree or building
+	 * stands between the camera and the creature. Returns the spawn. A spawn loaded into a flat map
+	 * (`newDocument` + `LoadSpawns`) sits at the client's heights and is not seen there: load the region.
+	 */
+	async viewSpawn(which, { distance = 22, pitch = 1.2, hideObjects = true } = {}) {
+		const find = () => {
+			const list = window.__engine.activeDocument().spawnLayer.spawns
+			if (typeof which !== 'string') return which
+			const w = which.toLowerCase()
+			const hits = list.filter((s) => s.name?.toLowerCase().includes(w))
+			return hits.find((s) => s.kind !== 'object') ?? hits[0]
+		}
+		let s = find()
+		if (!s) {
+			await P.scene(P.BENCH)
+			await P.until(() => window.__engine.activeDocument().spawnLayer.spawns.length > 0, 60_000, 'the region spawns to load')
+			s = find()
+		}
+		if (!s) throw new Error(`P.viewSpawn: no spawn ${typeof which === 'string' ? `named "${which}"` : 'given'} in the loaded region`)
+		const scene = JSON.parse((await window.__sceneText()).replace(/^Meld scene /, ''))
+		scene.view.target = [s.x, s.y, s.z]
+		scene.view.distance = distance
+		scene.view.pitch = pitch
+		scene.prefs.cameraFollowGround = true
+		if (hideObjects) scene.prefs.showObjects = false
+		await P.scene(scene)
+		await P.frames(3)
+		return s
+	},
+
+	/**
 	 * Right-clicks the viewport at (`x`, `y`), shares of it with y = 0 the top (default the centre),
 	 * through `Engine.openContextMenu` (private), and returns `ui.contextMenu` (null: no menu).
 	 */
 	async contextMenu(x = 0.5, y = 0.5) {
 		const e = window.__engine
 		const r = e.renderer.domElement.getBoundingClientRect()
-		e.openContextMenu(new PointerEvent('pointerup', { clientX: r.left + x * r.width, clientY: r.top + y * r.height, button: 2 }))
+		e.debug.openContextMenu(new PointerEvent('pointerup', { clientX: r.left + x * r.width, clientY: r.top + y * r.height, button: 2 }))
 		const { ui } = await P.state()
 		return ui.contextMenu
+	},
+
+	/**
+	 * Right-clicks the placed model `id` (of `ObjectLayer`, `layer` defaults to the active document's)
+	 * wherever its mesh is on screen (#892): waits for it to load (`surfaceBox`), aims the camera at its
+	 * box, then right-clicks a grid of spots over its projected box until the menu that opens is the
+	 * model's (the click selected it alone). A thin model (a signpost) has air at its box centre, so one
+	 * click at the centre often misses. Returns `ui.contextMenu`; throws naming the last menu seen.
+	 */
+	async contextMenuOn(id, { layer = window.__engine.objects, timeout = 60_000, pitch = 0.15, back = 6, steps = 12 } = {}) {
+		const e = window.__engine
+		const V3 = e.controller.target.constructor
+		const Box3 = e.tmpBox.constructor
+		const { ui, editor } = await P.state()
+		const sel = await P.app('/src/lib/state/selection.ts')
+		let wb = null
+		await P.until(() => (wb = layer.surfaceBox(id, new Box3())), timeout, `model ${id} to load`)
+		await P.lookAt(new V3((wb.min.x + wb.max.x) / 2, (wb.min.y + wb.max.y) / 2, (wb.min.z + wb.max.z) / 2), { pitch, back })
+		await P.frames(2)
+		const lo = { x: 1, y: 1 }
+		const hi = { x: 0, y: 0 }
+		for (const x of [wb.min.x, wb.max.x])
+			for (const y of [wb.min.y, wb.max.y])
+				for (const z of [wb.min.z, wb.max.z]) {
+					const q = new V3(x, y, z).project(e.camera)
+					lo.x = Math.min(lo.x, (q.x + 1) / 2)
+					lo.y = Math.min(lo.y, (1 - q.y) / 2)
+					hi.x = Math.max(hi.x, (q.x + 1) / 2)
+					hi.y = Math.max(hi.y, (1 - q.y) / 2)
+				}
+		let seen = 'no menu'
+		for (let i = 1; i < steps; i++)
+			for (let j = 1; j < steps; j++) {
+				ui.contextMenu = null
+				sel.selectObjects(layer, [])
+				const menu = await P.contextMenu(lo.x + ((hi.x - lo.x) * i) / steps, lo.y + ((hi.y - lo.y) * j) / steps)
+				if (menu) seen = `${menu.title}: ${menu.items.map((it) => it.label ?? '-').join('|')}`
+				if (menu && editor.selectedIds.length === 1 && editor.selectedIds[0] === id) return menu
+			}
+		throw new Error(`P.contextMenuOn: no spot over model ${id} opened its menu (last: ${seen})`)
 	},
 
 	/** A macrotask without setTimeout's throttling in a hidden page. */
@@ -180,7 +292,7 @@ const P = {
 			const t0 = performance.now()
 			await P.tick()
 			const t1 = performance.now()
-			window.__engine.frame()
+			window.__engine.debug.frame()
 			const t2 = performance.now()
 			if (t1 - t0 > s.tick) s.tick = t1 - t0
 			if (t2 - t1 > s.frame) {
@@ -274,7 +386,7 @@ const P = {
 		await P.tick()
 		const e = window.__engine
 		if (draw) draw()
-		else e.frame()
+		else e.debug.frame()
 		const gl = e.renderer.getContext()
 		const w = gl.drawingBufferWidth
 		const h = gl.drawingBufferHeight
@@ -433,7 +545,7 @@ const P = {
 	async whoDrew(x = 0.5, y = 0.5) {
 		await P.frames(1)
 		const e = window.__engine
-		const Color = e.env.state.horizon.constructor
+		const Color = e.debug.env.state.horizon.constructor
 		const meshes = []
 		const hidden = []
 		e.scene.traverse((o) => {
@@ -610,6 +722,10 @@ ${fs.slice(0, end)}
 			textures: r.textures,
 			heapMB: r.heapMB,
 			topModels: r.models.slice(0, 5).map((m) => `${m.type.split('?')[0].split(/[\\/]/).pop()} ${m.triangles}`),
+			// The last frame's calls by pass (null: that shadow map kept from an earlier frame) and the window's redraws of each (#692).
+			callsByPass: r.callsByPass,
+			shadowRedraws: r.shadowRedraws,
+			topCalls: r.topCalls.slice(0, 5).map((m) => `${m.type.split('?')[0].split(/[\\/]/).pop()} ${m.calls}`),
 		}
 	},
 
@@ -759,7 +875,7 @@ ${fs.slice(0, end)}
 	},
 
 	/**
-	 * A scripted brush stroke (#348): `tool` is an instance (`P.e.tools.sculpt`) or its name, `from` and
+	 * A scripted brush stroke (#348): `tool` is an instance (`P.e.debug.tools.sculpt`) or its name, `from` and
 	 * `to` are `{ x, z }` in editor coordinates. Presses on `from`, ticks `n` times (default 30, `dt`
 	 * 0.05) along the line with a frame after each stamp, releases on `to`, and steps a last frame.
 	 * Set `editor.tool`, the mode and `editor.brush` first (see `undo-sculpt`). Returns `{ tickMs, ticks }`,
@@ -767,20 +883,20 @@ ${fs.slice(0, end)}
 	 */
 	async stroke(tool, from, to, n = 30, dt = 0.05) {
 		const e = window.__engine
-		const t = typeof tool === 'string' ? e.tools[tool] : tool
+		const t = typeof tool === 'string' ? e.debug.tools[tool] : tool
 		if (!t) throw new Error(`P.stroke: no tool ${tool}`)
 		const V3 = e.controller.target.constructor
 		const at = (p) => new V3(p.x, e.terrain.heightAt(p.x, p.z), p.z)
 		let tickMs = 0
-		t.onDown(e.ctx, at(from))
+		t.onDown(e.debug.ctx, at(from))
 		for (let i = 1; i <= n; i++) {
 			const k = i / n
 			const t0 = performance.now()
-			t.tick(e.ctx, dt, at({ x: from.x + (to.x - from.x) * k, z: from.z + (to.z - from.z) * k }))
+			t.tick(e.debug.ctx, dt, at({ x: from.x + (to.x - from.x) * k, z: from.z + (to.z - from.z) * k }))
 			tickMs += performance.now() - t0
 			await P.frames(1)
 		}
-		t.onUp(e.ctx)
+		t.onUp(e.debug.ctx)
 		await P.frames(1)
 		return { tickMs: Math.round(tickMs * 10) / 10, ticks: n }
 	},
@@ -825,6 +941,27 @@ ${fs.slice(0, end)}
 			buildMs,
 			loadMs: Math.round(performance.now() - t0),
 		}
+	},
+
+	/**
+	 * Runs one of the runner's operations outside the page (run.mjs `bunOps`, #1000), for what the page can't
+	 * do itself, such as starting a second member of a shared session: `const bot = await P.bun('joinBot',
+	 * addr, code, { name, send, seconds })`, then `await P.bun('botDone', bot)` gives the lines the bot saw.
+	 */
+	bun(op, ...args) {
+		const w = window
+		if (typeof w.__probeBun !== 'function') throw new Error('P.bun: the runner did not add its binding (run the probe with bun run probe)')
+		w.__probeBunWait ??= new Map()
+		w.__probeBunReply ??= (id, r) => {
+			const f = w.__probeBunWait.get(id)
+			w.__probeBunWait.delete(id)
+			if (f) r.error ? f.reject(new Error(r.error)) : f.resolve(r.value)
+		}
+		const id = (w.__probeBunSeq = (w.__probeBunSeq ?? 0) + 1)
+		return new Promise((resolve, reject) => {
+			w.__probeBunWait.set(id, { resolve, reject })
+			w.__probeBun(JSON.stringify({ id, op, args }))
+		})
 	},
 
 	/** The editor state module (`editor`, `prefs`, `ui`), the app's own instance. */

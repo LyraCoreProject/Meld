@@ -10,7 +10,8 @@ import (
 )
 
 // LoadSpawns reads the creatures and game objects the server's world database places in a block of
-// tiles. It needs the VMaNGOS server folder, and the server's database running, or else a LyraCore
+// tiles. It needs the VMaNGOS server folder and the server's database running, or an external
+// database (#856), whose map IDs then come from the client's Map.dbc (#883), or else a LyraCore
 // realm, whose SpacetimeDB it reads instead when one is set.
 func (a *App) LoadSpawns(mapName string, x, y, size int) ([]vmangos.WorldSpawn, error) {
 	if realm, dataDir, err := a.lyraRealmAndData(); err != nil || realm != nil {
@@ -19,13 +20,7 @@ func (a *App) LoadSpawns(mapName string, x, y, size int) ([]vmangos.WorldSpawn, 
 		}
 		return vmangos.ReadLyraSpawns(realm, dataDir, mapName, x, y, size)
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
-	if server == "" {
-		return nil, errors.New("set the VMaNGOS server folder first (Preferences › VMaNGOS Server Folder)")
-	}
-	dataDir, err := a.clientDataDir()
+	server, dataDir, err := a.serverAndData()
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +192,16 @@ func (a *App) CheckSpawnIDs(q vmangos.SpawnIDQuery) (vmangos.SpawnIDReport, erro
 	return vmangos.CheckSpawnIDs(server, q)
 }
 
+// CheckWorldData tells File › Check Map's World data group which rows the id columns of the map's
+// creature and object templates name that the world database (or, for a lock, the client) lacks (#951).
+func (a *App) CheckWorldData(q vmangos.WorldDataQuery) (vmangos.WorldDataReport, error) {
+	server, dataDir, err := a.serverAndData()
+	if err != nil && server == "" && !externalOn() {
+		return vmangos.WorldDataReport{}, err
+	}
+	return vmangos.CheckWorldData(server, dataDir, q)
+}
+
 // ModelAnimations lists the animations an M2 model has, for the creature editor's preview.
 func (a *App) ModelAnimations(model string) ([]vmangos.AnimInfo, error) {
 	dataDir, err := a.clientDataDir()
@@ -206,19 +211,40 @@ func (a *App) ModelAnimations(model string) ([]vmangos.AnimInfo, error) {
 	return vmangos.ModelAnimations(dataDir, model)
 }
 
-// SpawnEditSQL turns a region's spawn edits into SQL for the world database, without running it.
-func (a *App) SpawnEditSQL(mapName string, x, y, size int, edits []vmangos.SpawnEdit) (vmangos.Result, error) {
+// SpawnEditSQL turns a region's spawn edits into SQL for the world database, without running it, in
+// the schema of core ("vmangos", "cmangos-classic", "cmangos-tbc" or "azerothcore": Edit › Preferences › Compile and export › Spawn
+// SQL for, #894). Another core than VMaNGOS takes the map's ID from the client's Map.dbc, since the
+// VMaNGOS server's isn't its, and the items of the spawns' equipment from the VMaNGOS database when
+// there is one, since its equipment ids aren't the core's (#1042; the SQL lists what it couldn't read).
+// A LyraCore realm has no SQL to export.
+func (a *App) SpawnEditSQL(mapName string, x, y, size int, edits []vmangos.SpawnEdit, coreName string) (vmangos.Result, error) {
 	if realm, err := a.lyraRealm(); err != nil || realm != nil {
 		if err != nil {
 			return vmangos.Result{}, err
 		}
 		return vmangos.Result{}, errors.New("a LyraCore realm has no SQL to export; Save Spawns writes the edits into it")
 	}
-	server, _, err := a.serverAndData()
+	core := vmangos.ParseCore(coreName)
+	if core != vmangos.VMaNGOS {
+		dataDir, err := a.clientDataDir()
+		if err != nil {
+			return vmangos.Result{}, err
+		}
+		var from vmangos.VMaNGOSRows
+		equipIDs, scriptIDs := vmangos.SpawnEquipmentIDs(edits), vmangos.SpawnPathScriptIDs(edits)
+		if len(equipIDs) > 0 || len(scriptIDs) > 0 {
+			if server, _, err := a.serverAndData(); err == nil {
+				from.Equipment, _ = vmangos.EquipmentItemsOf(server, equipIDs)
+				from.Scripts, _ = vmangos.MovementScriptsOf(server, scriptIDs)
+			}
+		}
+		return vmangos.SpawnSQL(core, "", dataDir, mapName, x, y, size, edits, from, time.Now())
+	}
+	server, dataDir, err := a.serverAndData()
 	if err != nil {
 		return vmangos.Result{}, err
 	}
-	return vmangos.SpawnSQL(server, mapName, x, y, size, edits, time.Now())
+	return vmangos.SpawnSQL(core, server, dataDir, mapName, x, y, size, edits, vmangos.VMaNGOSRows{}, time.Now())
 }
 
 // ApplySpawnEdits writes a region's spawn edits into the world database, or into the LyraCore
@@ -233,7 +259,7 @@ func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.Sp
 		keepSpawnRecord(mapName, ".json", res.SQL)
 		return res, err
 	}
-	server, _, err := a.serverForWrite()
+	server, dataDir, err := a.serverForWrite()
 	if err != nil {
 		return vmangos.Result{}, err
 	}
@@ -241,7 +267,7 @@ func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.Sp
 	if err := vmangos.CheckCreatedGUIDs(server, edits); err != nil {
 		return vmangos.Result{}, err
 	}
-	res, err := vmangos.SpawnSQL(server, mapName, x, y, size, edits, time.Now())
+	res, err := vmangos.SpawnSQL(vmangos.VMaNGOS, server, dataDir, mapName, x, y, size, edits, vmangos.VMaNGOSRows{}, time.Now())
 	if err != nil {
 		return res, err
 	}

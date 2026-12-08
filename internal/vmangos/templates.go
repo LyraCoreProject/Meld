@@ -71,8 +71,19 @@ type TemplateRecord struct {
 // columns the editor may change: all but the key (entry, patch).
 func parseColumns(raw []byte) []TemplateColumn {
 	var out []TemplateColumn
+	for _, c := range parseAllColumns(raw) {
+		if c.Name != "entry" && c.Name != "patch" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// parseAllColumns reads SHOW COLUMNS rows into a table's columns, every one, in the table's order.
+func parseAllColumns(raw []byte) []TemplateColumn {
+	var out []TemplateColumn
 	for _, f := range batchLines(raw) {
-		if len(f) < 3 || f[0] == "entry" || f[0] == "patch" {
+		if len(f) < 3 {
 			continue
 		}
 		t := strings.ToLower(f[1])
@@ -282,10 +293,20 @@ func keyedUpdateSQL(table, key string, cols []TemplateColumn, entry, patch int, 
 // SaveCreature writes changed template values (by column) into creature template entry's row of
 // patch patch, and returns the SQL it ran.
 func SaveCreature(serverRoot string, entry, patch int, values map[string]string) (string, error) {
-	db, err := openWorld(serverRoot)
-	if err != nil {
-		return "", err
+	sql, err := saveTemplate(serverRoot, entry, patch, values, planCreatureSave)
+	if err == nil && sql != "" {
+		forgetDisplays()
 	}
+	return sql, err
+}
+
+// PlanCreatureSave is the SQL SaveCreature would run, checked as it checks it, without writing
+// anything ("" for no change).
+func PlanCreatureSave(serverRoot string, entry, patch int, values map[string]string) (string, error) {
+	return planTemplateSave(serverRoot, entry, patch, values, planCreatureSave)
+}
+
+func planCreatureSave(db worldDB, entry, patch int, values map[string]string) (string, error) {
 	cols, err := templateColumns(db, creatureTable)
 	if err != nil {
 		return "", err
@@ -295,37 +316,58 @@ func SaveCreature(serverRoot string, entry, patch int, values map[string]string)
 			return "", err
 		}
 	}
-	sql, err := templateUpdateSQL(creatureTable, cols, entry, patch, values)
-	if err != nil || sql == "" {
-		return sql, err
-	}
-	if err := runScript(db, sql); err != nil {
-		return "", err
-	}
-	forgetDisplays()
-	return sql, nil
+	return templateUpdateSQL(creatureTable, cols, entry, patch, values)
 }
 
 // SaveObject writes changed template values (by column) into game object template entry's row of
 // patch patch, and returns the SQL it ran. The Objects list is read again next time it is asked
 // for, so the change shows there.
 func SaveObject(serverRoot string, entry, patch int, values map[string]string) (string, error) {
-	db, err := openWorld(serverRoot)
-	if err != nil {
-		return "", err
+	sql, err := saveTemplate(serverRoot, entry, patch, values, planObjectSave)
+	if err == nil && sql != "" {
+		forgetObjectTemplates()
 	}
+	return sql, err
+}
+
+// PlanObjectSave is the SQL SaveObject would run, without writing anything ("" for no change).
+func PlanObjectSave(serverRoot string, entry, patch int, values map[string]string) (string, error) {
+	return planTemplateSave(serverRoot, entry, patch, values, planObjectSave)
+}
+
+func planObjectSave(db worldDB, entry, patch int, values map[string]string) (string, error) {
 	cols, err := templateColumns(db, objectTable)
 	if err != nil {
 		return "", err
 	}
-	sql, err := templateUpdateSQL(objectTable, cols, entry, patch, values)
+	return templateUpdateSQL(objectTable, cols, entry, patch, values)
+}
+
+// templateSavePlan works out a template save's UPDATE on the open world database.
+type templateSavePlan func(db worldDB, entry, patch int, values map[string]string) (string, error)
+
+// planTemplateSave is plan's SQL, on the server's world database (started when it is down).
+func planTemplateSave(serverRoot string, entry, patch int, values map[string]string, plan templateSavePlan) (string, error) {
+	db, err := openWorld(serverRoot)
+	if err != nil {
+		return "", err
+	}
+	return plan(db, entry, patch, values)
+}
+
+// saveTemplate runs plan's SQL on the server's world database and returns it ("" for no change).
+func saveTemplate(serverRoot string, entry, patch int, values map[string]string, plan templateSavePlan) (string, error) {
+	db, err := openWorld(serverRoot)
+	if err != nil {
+		return "", err
+	}
+	sql, err := plan(db, entry, patch, values)
 	if err != nil || sql == "" {
 		return sql, err
 	}
 	if err := runScript(db, sql); err != nil {
 		return "", err
 	}
-	forgetObjectTemplates()
 	return sql, nil
 }
 
@@ -351,34 +393,68 @@ func unitClassAllowed(v string, classes []string) error {
 		v, strings.Join(classes, ", "))
 }
 
-// createTemplate adds a template named name to table under its first free entry and returns the
-// entry; build makes the INSERT from the table's columns and that entry.
-func createTemplate(serverRoot, table, what, name string, build func(cols []TemplateColumn, entry int, name string) (string, error)) (int, error) {
+// TemplateCreate is what making a template writes: the entry it gets (the first free one) and the
+// INSERT that adds it. A plan's entry is the one free when it was made.
+type TemplateCreate struct {
+	Entry int    `json:"entry"`
+	SQL   string `json:"sql"`
+}
+
+// templateBuild makes a new template's INSERT from its table's columns, entry and name.
+type templateBuild func(cols []TemplateColumn, entry int, name string) (string, error)
+
+// planCreate works out adding a template named name to table under its first free entry, without
+// writing anything; build makes the INSERT. what names the kind in the error for a missing name.
+func planCreate(serverRoot, table, what, name string, build templateBuild) (worldDB, TemplateCreate, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return 0, errors.New("a new " + what + " needs a name")
+		return worldDB{}, TemplateCreate{}, errors.New("a new " + what + " needs a name")
 	}
 	db, err := openWorld(serverRoot)
 	if err != nil {
-		return 0, err
+		return worldDB{}, TemplateCreate{}, err
 	}
 	raw, err := runSQL(db, "SELECT COALESCE(MAX(entry), 0) + 1 FROM "+table)
 	if err != nil {
-		return 0, err
+		return worldDB{}, TemplateCreate{}, err
 	}
 	entry, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
-		return 0, err
+		return worldDB{}, TemplateCreate{}, err
 	}
 	cols, err := templateColumns(db, table)
 	if err != nil {
-		return 0, err
+		return worldDB{}, TemplateCreate{}, err
 	}
 	sql, err := build(cols, entry, name)
 	if err != nil {
+		return worldDB{}, TemplateCreate{}, err
+	}
+	return db, TemplateCreate{Entry: entry, SQL: sql}, nil
+}
+
+// createTemplate adds a template named name to table under its first free entry and returns the
+// entry; build makes the INSERT from the table's columns and that entry.
+func createTemplate(serverRoot, table, what, name string, build templateBuild) (int, error) {
+	db, plan, err := planCreate(serverRoot, table, what, name, build)
+	if err != nil {
 		return 0, err
 	}
-	return entry, runScript(db, sql)
+	return plan.Entry, runScript(db, plan.SQL)
+}
+
+// creatureBuild makes a new creature template: a copy of base, or the defaults for base 0.
+func creatureBuild(base int) templateBuild {
+	return func(cols []TemplateColumn, entry int, name string) (string, error) {
+		return createCreatureSQL(cols, entry, base, name)
+	}
+}
+
+// objectBuild makes a new game object template: a copy of base, or a generic object for base 0.
+func objectBuild(base int) templateBuild {
+	return func(cols []TemplateColumn, entry int, name string) (string, error) {
+		return createObjectSQL(cols, entry, base, name)
+	}
 }
 
 // CreateCreature adds a creature template named name under the first free entry and returns the
@@ -386,26 +462,34 @@ func createTemplate(serverRoot, table, what, name string, build func(cols []Temp
 // table's defaults: level 1, a warrior (class 1: the server has no stats for class 0, the column's
 // default), hostile to everyone (faction 14), no display.
 func CreateCreature(serverRoot string, base int, name string) (int, error) {
-	entry, err := createTemplate(serverRoot, creatureTable, "creature", name, func(cols []TemplateColumn, entry int, name string) (string, error) {
-		return createCreatureSQL(cols, entry, base, name)
-	})
+	entry, err := createTemplate(serverRoot, creatureTable, "creature", name, creatureBuild(base))
 	if err == nil {
 		forgetDisplays()
 	}
 	return entry, err
 }
 
+// PlanCreateCreature is what CreateCreature would write, without writing anything.
+func PlanCreateCreature(serverRoot string, base int, name string) (TemplateCreate, error) {
+	_, plan, err := planCreate(serverRoot, creatureTable, "creature", name, creatureBuild(base))
+	return plan, err
+}
+
 // CreateObject adds a game object template named name under the first free entry and returns the
 // entry. It copies template base (its newest patch) when base is not 0, else it starts from the
 // table's defaults: a generic object (type 5) of size 1 with no display.
 func CreateObject(serverRoot string, base int, name string) (int, error) {
-	entry, err := createTemplate(serverRoot, objectTable, "game object", name, func(cols []TemplateColumn, entry int, name string) (string, error) {
-		return createObjectSQL(cols, entry, base, name)
-	})
+	entry, err := createTemplate(serverRoot, objectTable, "game object", name, objectBuild(base))
 	if err == nil {
 		forgetObjectTemplates()
 	}
 	return entry, err
+}
+
+// PlanCreateObject is what CreateObject would write, without writing anything.
+func PlanCreateObject(serverRoot string, base int, name string) (TemplateCreate, error) {
+	_, plan, err := planCreate(serverRoot, objectTable, "game object", name, objectBuild(base))
+	return plan, err
 }
 
 // copyTemplateSQL is the INSERT that makes template entry of table a copy of base's newest patch
@@ -511,7 +595,7 @@ func ListDisplays(serverRoot, dataDir string) ([]DisplayEntry, error) {
 		return nil, err
 	}
 	uses := map[int]*displayUse{}
-	if serverRoot != "" {
+	if hasDatabase(serverRoot) {
 		if db, err := worldDatabase(serverRoot); err == nil && ensureDatabase(db, serverRoot) == nil {
 			if raw, err := runSQL(db, displayUsesSQL); err == nil {
 				uses = parseDisplayUses(raw)
@@ -523,12 +607,14 @@ func ListDisplays(serverRoot, dataDir string) ([]DisplayEntry, error) {
 	return out, nil
 }
 
-// displayUsesSQL lists each creature template's displays with its type and name, newest patch.
+// displayUsesSQL lists each creature template's displays with its type and name, newest patch. The
+// type and name are grouped by too (one value per entry, as its patch is fixed), since MySQL's
+// ONLY_FULL_GROUP_BY refuses them otherwise, and ListDisplays then lists no display's creatures.
 const displayUsesSQL = `SELECT d, t.type, t.name FROM (
 	SELECT entry, display_id1 AS d FROM creature_template UNION ALL SELECT entry, display_id2 FROM creature_template
 	UNION ALL SELECT entry, display_id3 FROM creature_template UNION ALL SELECT entry, display_id4 FROM creature_template) u
 	JOIN creature_template t ON t.entry = u.entry AND t.patch = (SELECT MAX(patch) FROM creature_template WHERE entry = u.entry)
-	WHERE d <> 0 GROUP BY d, t.entry`
+	WHERE d <> 0 GROUP BY d, t.entry, t.type, t.name`
 
 // displayUse is what the creature templates using a display have in common: the count of each type,
 // and their names.
@@ -580,6 +666,7 @@ func (e *DisplayEntry) setUses(u *displayUse) {
 // listDisplays makes the display list from the client's tables and the templates' uses, by ID.
 func listDisplays(tables *modelTables, uses map[int]*displayUse) []DisplayEntry {
 	t := tables.creatureDisplay
+	skin, extra := t.at("Skin", 0), t.col("Extra")
 	out := make([]DisplayEntry, 0, t.records)
 	for r := 0; r < t.records; r++ {
 		id := int(t.u32(r, 0))
@@ -587,7 +674,7 @@ func listDisplays(tables *modelTables, uses map[int]*displayUse) []DisplayEntry 
 		if look.model == "" {
 			continue
 		}
-		e := DisplayEntry{ID: id, Model: look.model, Look: look.look.Query(), Scale: look.scale, Skin: t.str(r, 6), Humanoid: t.u32(r, 3) != 0}
+		e := DisplayEntry{ID: id, Model: look.model, Look: look.look.Query(), Scale: look.scale, Skin: t.str(r, skin), Humanoid: t.u32(r, extra) != 0}
 		if e.Humanoid {
 			e.Skin = ""
 		}
@@ -620,7 +707,7 @@ func ListObjectDisplays(serverRoot, dataDir string) ([]DisplayEntry, error) {
 		return nil, err
 	}
 	uses := map[int]*displayUse{}
-	if serverRoot != "" {
+	if hasDatabase(serverRoot) {
 		if db, err := worldDatabase(serverRoot); err == nil && ensureDatabase(db, serverRoot) == nil {
 			if raw, err := runSQL(db, objectDisplayUsesSQL); err == nil {
 				uses = parseDisplayUses(raw)
@@ -648,10 +735,11 @@ const objectDisplayUsesSQL = `SELECT t.displayId, t.type, t.name FROM gameobject
 // templates' uses, by ID.
 func listObjectDisplays(tables *modelTables, uses map[int]*displayUse) []DisplayEntry {
 	t := tables.objectDisplay
+	modelCol := t.col("Model")
 	out := make([]DisplayEntry, 0, t.records)
 	for r := 0; r < t.records; r++ {
 		id := int(t.u32(r, 0))
-		model := t.str(r, 1)
+		model := t.str(r, modelCol)
 		if id == 0 || model == "" {
 			continue
 		}
@@ -715,17 +803,18 @@ func animationNames(set *mpq.Set, dataDir string) (map[int]string, error) {
 	if n, ok := animNames[dataDir]; ok {
 		return n, nil
 	}
-	b, err := set.ReadFile(`DBFilesClient\AnimationData.dbc`)
+	b, err := set.ReadFile(dbcAnimationData.file())
 	if err != nil {
 		return nil, err
 	}
-	t, err := parseDBC(b)
+	t, err := parseTable(b, dbcAnimationData)
 	if err != nil {
 		return nil, err
 	}
+	name := t.col("Name")
 	n := make(map[int]string, t.records)
 	for r := 0; r < t.records; r++ {
-		n[int(t.u32(r, 0))] = t.str(r, 1)
+		n[int(t.u32(r, 0))] = t.str(r, name)
 	}
 	animNames[dataDir] = n
 	return n, nil

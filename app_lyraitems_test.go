@@ -37,8 +37,8 @@ func TestLyraClientPatchChoice(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { clientpatch.Configure(data, false) })
-			if clientpatch.Name(dir) != want {
-				t.Fatalf("patch: %s", clientpatch.Name(dir))
+			if got := filepath.Base(vmangos.PatchPath(dir)); got != want {
+				t.Fatalf("patch: %s", got)
 			}
 			path, err := a.installClientFiles(dir, []mpq.File{{Name: "test", Data: []byte("meld")}})
 			if err != nil || filepath.Base(path) != want {

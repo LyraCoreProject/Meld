@@ -1,5 +1,5 @@
-import { DropRecovery, DropRecoveryParts, EndRecovery, ListRecovery, LoadRecovery, SaveRecovery, SaveRecoveryPart } from '../../../wailsjs/go/main/App'
-import { mapfile, recovery } from '../../../wailsjs/go/models'
+import { DropRecovery, DropRecoveryParts, EndRecovery, ListRecovery, LoadRecovery, SaveRecovery, SaveRecoveryPart } from '../wails/App'
+import { mapfile, recovery } from '../wails/models'
 import type { Engine } from '../engine/Engine'
 import { regionLabel, type MapDocument, type RegionRef } from '../engine/MapDocument'
 import { editor, prefs, setStatus, ui } from '../state/editor.svelte'
@@ -8,7 +8,7 @@ import { fromMapData, toMapData } from './mapData'
 import { reloadSpawns } from './region'
 import { bytesToBase64, SLICE_BYTES } from './base64'
 
-// Autosave (#177): every few minutes (Preferences › Autosave), each map with unsaved changes is
+// Autosave (#177): every few minutes (Preferences › General › Autosave), each map with unsaved changes is
 // copied into the recovery folder of the user cache (`internal/recovery`), and the copy goes once the
 // map is saved, reverted or closed. A quit through File › Quit drops this session's copies; a crash,
 // or closing the window on unsaved maps, leaves them, and the next start offers them back.
@@ -63,7 +63,7 @@ export async function autosave(engine: Engine) {
 			const data = await encodeCopy(engine, d, changes)
 			if (!data) continue
 			const region = d.meta.region
-			const info = recovery.Info.createFrom({ name: nameOf(engine, d), file: pathOf(engine, d), region: region ? regionLabel(region) : '' })
+			const info = { name: nameOf(engine, d), file: pathOf(engine, d), region: region ? regionLabel(region) : '' } as recovery.Info
 			const saved = await SaveRecovery(d.id, info, data)
 			copies.set(d.id, { id: saved.id, changes, at: Date.now() })
 			dirtySince.delete(d.id)
@@ -158,11 +158,12 @@ const sameRegion = (a: RegionRef | null, b: { mapName: string; x: number; y: num
 
 /**
  * Opens a copy as a map with unsaved changes. It takes the place of the tab of the same map (its file,
- * or the same region) when that tab has no changes of its own, as the session restore reopens it.
+ * or the same region) when that tab has no changes of its own, as the session restore reopens it; a
+ * shared session's map keeps its tab (#1007), and the copy opens in a new one.
  */
 export async function recover(engine: Engine, info: recovery.Info) {
 	const snap = fromMapData(await LoadRecovery(info.id))
-	const same = engine.documents.find((d) => !engine.isDirty(d.id) && (info.file ? samePath(pathOf(engine, d), info.file) : !pathOf(engine, d) && sameRegion(d.meta.region, snap.region)))
+	const same = engine.documents.find((d) => !d.shared && !engine.isDirty(d.id) && (info.file ? samePath(pathOf(engine, d), info.file) : !pathOf(engine, d) && sameRegion(d.meta.region, snap.region)))
 	engine.openDocument(snap, info.file, same?.id)
 	editor.dirty = true
 	engine.refreshTabs()

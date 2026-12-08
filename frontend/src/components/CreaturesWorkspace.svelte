@@ -1,13 +1,17 @@
 <script lang="ts">
 	import { forgetCreatureTemplates } from './SpawnBrowser.svelte'
+	import { createSearch } from '../lib/ui/search.svelte'
+	import { numOr0 as num } from '../lib/ui/inputs'
 	import { idMenu, idOf } from '../lib/ui/copyId'
 	import { dialogFocus } from '../lib/ui/dialogFocus'
 	import { leaveField, takeEscape } from '../lib/state/escape'
-	import { LyraCore, ClassLevelStats, CreateCreature, EquipmentFor, Factions, ReadCreature, SaveCreature, SearchCreatures, SpawnLook } from '../../wailsjs/go/main/App'
-	import type { vmangos } from '../../wailsjs/go/models'
+	import { LyraCore, ClassLevelStats, CreateCreature, EquipmentFor, Factions, ReadCreature, SaveCreature, SearchCreatures, SpawnLook } from '../lib/wails/App'
+	import type { vmangos } from '../lib/wails/models'
+	import { goMap } from '../lib/wails/maps'
 	import { untrack } from 'svelte'
 	import { checkRefused } from '../lib/ui/templateEditor.svelte'
 	import { editor, setStatus, ui } from '../lib/state/editor.svelte'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
 	import { askConfirm } from '../lib/state/confirm'
 	import { creatureTemplateOf } from '../lib/world/spawnEdits'
 	import { CREATURE_TYPES, levelText, NPC_FLAGS, RANKS } from '../lib/world/spawnInfo'
@@ -107,21 +111,9 @@
 
 	// Finding a creature: by name or entry, opened in the creature editor.
 	let query = $state('')
-	let found = $state<vmangos.CreatureTemplate[]>([])
-	let timer = 0
-	$effect(() => {
-		const q = query.trim()
-		clearTimeout(timer)
-		if (!q) {
-			found = []
-			return
-		}
-		timer = window.setTimeout(() => {
-			SearchCreatures(q)
-				.then((r) => q === query.trim() && (found = r ?? []))
-				.catch((err) => (error = String(err)))
-		}, 250)
-	})
+	const search = createSearch((q: string) => SearchCreatures(q).then((r) => r ?? []), { empty: [] as vmangos.CreatureTemplate[], onError: (err) => (error = String(err)) })
+	const found = $derived(search.results)
+	$effect(() => search.set(query.trim() || null))
 	function open(entry: number) {
 		ui.creatures = false
 		ui.creatureEditor = { key: null, entry }
@@ -150,7 +142,8 @@
 	}
 
 	let hovered = $state<vmangos.DisplayEntry | null>(null)
-	let slot = $state(0)
+	// What the picker on the left picks: -1 the body (a display), 0 to 2 the held item of that slot (#1025: one picker at a time, so the step fits the page).
+	let part = $state(-1)
 	// The names and displays of the holdable items, for the gear's names and icons (read once).
 	let weaponNames = $state<Map<number, string>>(new Map())
 	let weaponDisplays = $state<Map<number, number>>(new Map())
@@ -248,8 +241,8 @@
 			forgetCreatureDisplays()
 			forgetCreatureTemplates()
 			const fresh = result.live ? await ReadCreature(entry) : rec
-			made = { entry, values: result.live ? fresh.values : { ...rec.values, ...v } }
-			setStatus(`Made creature ${entry}, ${v.name}. ${result.live ? 'Live now.' : 'Restart the world server to see it in the game.'}`, 10000)
+			made = { entry, values: result.live ? goMap(fresh.values) : { ...goMap(rec.values), ...v } }
+			setStatus(`Made creature ${entry}, ${v.name}. ${result.live ? 'Live now.' : SERVER_RELOADS}`, 10000)
 		} catch (err) {
 			error = `${pendingEntry ? `Creature ${pendingEntry} exists. Saving its choices failed; retry to update that entry. ` : ''}${String(err)}`
 		} finally {
@@ -265,7 +258,6 @@
 		setStatus(`Click the ground to place ${made.values.name}. Shift+click places more; Esc stops.`, 10000)
 	}
 
-	const num = (e: Event) => Number((e.currentTarget as HTMLInputElement).value) || 0
 	const toggleRole = (bit: number, on: boolean) => (draft.npcFlags = on ? draft.npcFlags | bit : draft.npcFlags & ~bit)
 	const chip = (r: string) => (r === 'friendly' ? 'ok' : r === 'hostile' ? 'bad' : 'mid')
 
@@ -371,17 +363,24 @@
 					{:else if step === 2}
 						<div class="looks">
 							<div class="pick">
-								<p class="dim">Pick its body (a display); hover a tile to see it on the right.</p>
-								<DisplayPicker selected={draft.display} onpick={(d) => (draft.display = d.id)} onhover={(d) => (hovered = d)} />
-								{#if realm}<p>Equipment templates are not available on a LyraCore realm.</p>{:else}<h3>Held items</h3>
-									<span class="row">
-										<select bind:value={slot}>
-											{#each SLOTS as s, i (s)}<option value={i}>{s}{draft.items[i] ? ` (${itemName(draft.items[i])})` : ''}</option>{/each}
-										</select>
-										{#if draft.items[slot]}<ItemIcon displayId={weaponDisplays.get(draft.items[slot]) ?? 0} size={14} />{/if}
-										<button disabled={!draft.items[slot]} onclick={() => (draft.items[slot] = 0)}>Empty hand</button>
-									</span>
-									<WeaponPicker which={slot} selected={draft.items[slot]} onpick={(e) => (draft.items[slot] = e)} />{/if}
+								{#if realm}
+									<p class="dim">Equipment templates are not available on a LyraCore realm.</p>
+								{:else}
+									<div class="parts" role="tablist" aria-label="What to pick">
+										<button role="tab" aria-selected={part < 0} class:on={part < 0} onclick={() => (part = -1)}>Body</button>
+										{#each SLOTS as s, i (s)}
+											<button role="tab" aria-selected={part === i} class:on={part === i} onclick={() => (part = i)} title={draft.items[i] ? itemName(draft.items[i]) : `Nothing in the ${s.toLowerCase()}`}
+												>{#if draft.items[i]}<ItemIcon displayId={weaponDisplays.get(draft.items[i]) ?? 0} size={14} />{/if}<span>{s}{draft.items[i] ? `: ${itemName(draft.items[i])}` : ''}</span></button
+											>
+										{/each}
+									</div>
+								{/if}
+								{#if part < 0 || realm}
+									<p class="dim">Pick its body (a display); hover a tile to see it on the right.</p>
+									<DisplayPicker fill selected={draft.display} onpick={(d) => (draft.display = d.id)} onhover={(d) => (hovered = d)} />
+								{:else}
+									<WeaponPicker fill which={part} selected={draft.items[part]} onpick={(e) => (draft.items[part] = e)} />
+								{/if}
 							</div>
 							<div class="show">
 								{#if preview}
@@ -423,7 +422,7 @@
 							</table>{/if}
 					{:else}
 						{#if made}
-							<p>Made <b>{draft.name}</b>, entry {made.entry}. {realm ? 'It is live in the realm.' : 'It is in the world database; restart the world server for the game to know it.'}</p>
+							<p>Made <b>{draft.name}</b>, entry {made.entry}. {realm ? 'It is live in the realm.' : `It is in the world database; ${SERVER_RELOADS}`}</p>
 							<span class="row">
 								<button class="active" onclick={place}>Place in world</button>
 								<button onclick={() => made && open(made.entry)}>Open in the creature editor</button>
@@ -475,7 +474,7 @@
 	.ws {
 		position: fixed;
 		inset: 0;
-		z-index: 140;
+		z-index: var(--z-workspace);
 		display: flex;
 		flex-direction: column;
 		background: var(--bg);
@@ -624,7 +623,9 @@
 		list-style: none;
 		margin: 0;
 		padding: 4px;
-		max-height: 260px;
+		/* The page's height left, not a cap of its own (#1025): the list scrolls, the page does not. */
+		flex: 1;
+		min-height: 120px;
 		overflow-y: auto;
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
@@ -638,13 +639,12 @@
 	.bad {
 		color: var(--bad);
 	}
+	/* The step takes the page's height (#1025): the picker's grid fills what is left and scrolls, the page does not. */
 	.looks {
 		display: flex;
 		gap: 16px;
-		min-height: 520px;
-		/* The page is a scrolling flex column: without this the row shrank to 520px and the pickers spilled over what follows. */
-		flex: none;
-		align-items: flex-start;
+		flex: 1;
+		min-height: 360px;
 	}
 	.pick {
 		flex: 1;
@@ -653,14 +653,32 @@
 		flex-direction: column;
 		gap: 6px;
 	}
+	.parts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.parts button {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		max-width: 260px;
+		padding: 2px 10px;
+		border-radius: 10px;
+	}
+	.parts button span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.parts button.on {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
 	.show {
 		width: 360px;
-		height: 520px;
+		max-height: 560px;
 		flex: none;
-		position: sticky;
-		top: 0;
-		z-index: 1;
-		background: var(--bg, transparent);
 		display: flex;
 		flex-direction: column;
 		gap: 8px;

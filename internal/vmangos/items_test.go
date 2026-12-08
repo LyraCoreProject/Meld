@@ -119,6 +119,58 @@ func TestCreateItemSQL(t *testing.T) {
 	}
 }
 
+func TestDeleteItemSQL(t *testing.T) {
+	sql := deleteItemSQL(90001)
+	for _, want := range []string{
+		"UPDATE `quest_template` SET `SrcItemId` = 0, `SrcItemCount` = 0 WHERE `SrcItemId` = 90001;",
+		"UPDATE `quest_template` SET `ReqItemId4` = 0, `ReqItemCount4` = 0 WHERE `ReqItemId4` = 90001;",
+		"UPDATE `quest_template` SET `ReqSourceId1` = 0, `ReqSourceCount1` = 0 WHERE `ReqSourceId1` = 90001;",
+		"UPDATE `quest_template` SET `RewItemId1` = 0, `RewItemCount1` = 0 WHERE `RewItemId1` = 90001;",
+		"UPDATE `quest_template` SET `RewChoiceItemId6` = 0, `RewChoiceItemCount6` = 0 WHERE `RewChoiceItemId6` = 90001;",
+		"DELETE FROM `npc_vendor` WHERE `item` = 90001;",
+		"DELETE FROM `npc_vendor_template` WHERE `item` = 90001;",
+		"DELETE FROM `creature_loot_template` WHERE `item` = 90001 AND `mincountOrRef` >= 0;",
+		"DELETE FROM `reference_loot_template` WHERE `item` = 90001 AND `mincountOrRef` >= 0;",
+		"DELETE FROM `item_loot_template` WHERE `entry` = 90001 OR (`item` = 90001 AND `mincountOrRef` >= 0);",
+		"DELETE FROM `locales_item` WHERE `entry` = 90001;",
+		"DELETE FROM `item_required_target` WHERE `entry` = 90001;",
+		"DELETE FROM `item_template` WHERE `entry` = 90001;",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("missing %q in\n%s", want, sql)
+		}
+	}
+	// The template goes last: the tables are MyISAM, so a delete that stops part way must leave the
+	// item to delete again.
+	if !strings.HasSuffix(sql, "DELETE FROM `item_template` WHERE `entry` = 90001;") {
+		t.Errorf("item_template must be deleted last:\n%s", sql)
+	}
+	// What it leaves alone is never written.
+	for _, r := range itemKeptRows(90001) {
+		if strings.Contains(sql, "`"+r.table+"`") {
+			t.Errorf("%s is to be counted, not changed:\n%s", r.table, sql)
+		}
+	}
+}
+
+// TestPlanItemDeleteLive plans deleting an item the database's loot, shops and quests name, from
+// the server; it writes nothing.
+func TestPlanItemDeleteLive(t *testing.T) {
+	dir := testclient.ServerDir(t)
+	plan, err := PlanItemDelete(dir, 2589) // Linen Cloth: dropped by creatures and asked for by quests
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%+v", plan)
+	tables := map[string]int{}
+	for _, r := range plan.Rows {
+		tables[r.Table] = r.Count
+	}
+	if plan.Name != "Linen Cloth" || tables["item_template"] < 1 || tables["creature_loot_template"] < 1 || len(plan.Quests) == 0 {
+		t.Fatalf("plan %+v", plan)
+	}
+}
+
 // TestItemsLive reads an item, exports it, plans its import and dresses a character in it, from
 // the server and client. It needs VMANGOS_DIR (database running) and WOW_DIR, and writes nothing.
 func TestItemsLive(t *testing.T) {
@@ -138,7 +190,34 @@ func TestItemsLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Items) < 2 || !plan.Items[0].Exists || len(plan.Unknown) != 0 || plan.Skipped != 0 {
+	if len(plan.Items) < 2 || !plan.Items[0].Exists || len(plan.Unknown) != 0 || plan.Skipped != 0 || len(plan.Carried) != 0 {
+		t.Fatalf("plan %+v", plan)
+	}
+	// What an item names by ID (#1044): A Treatise on Military Ranks (18664) reads pages 2654 on
+	// (which object 179706 reads too), the Ornate Bronze Lockbox (4632) holds two reference loot
+	// lists (2002, 2003) and Destiny (647) disenchants by list 64; all kept as the same here.
+	script, err = ExportItems(dir, []int{18664, 4632, 647})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = PlanItemImport(dir, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, c := range plan.Carried {
+		kinds[c.What]++
+		if !c.Same || c.To != c.ID {
+			t.Errorf("not kept: %+v", c)
+		}
+	}
+	lists := map[int]ListImport{}
+	for _, l := range plan.Lists {
+		lists[l.Entry] = l
+	}
+	t.Logf("carried %v, lists %+v", kinds, plan.Lists)
+	if kinds["page"] < 6 || kinds["reference loot list"] != 2 || kinds["disenchant loot list"] != 1 || len(plan.Unknown) != 0 || plan.Skipped != 0 || plan.Others != 0 ||
+		len(lists) != 3 || lists[4632].Rows != 2 || lists[4632].Had != 2 || lists[18664].Rows != 0 {
 		t.Fatalf("plan %+v", plan)
 	}
 	dataDir, err := wow.ResolveDataDir(clientDir)
@@ -157,6 +236,10 @@ func TestItemsLive(t *testing.T) {
 	t.Logf("%+v", look)
 	if !look.Shown || !strings.Contains(look.Model, `Character\Human\Male`) || !strings.Contains(look.Look, "att=1") || !strings.HasPrefix(look.Item, weaponItems) {
 		t.Fatalf("held look %+v", look)
+	}
+	// The human male stand-in keeps hair (#927): a hair texture, not a bald display's.
+	if !strings.Contains(look.Look, `Human%5CHair`) {
+		t.Fatalf("no hair in %+v", look)
 	}
 	// A chest piece isn't shown on the character, which still stands in.
 	if look, _ := ItemModelLook(dataDir, d, 5, 2, 1); look.Shown || !strings.Contains(look.Model, `Character\Orc\Female`) {

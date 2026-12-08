@@ -1,4 +1,4 @@
-// What one navmesh tile is built from (View › Walkable ground, #175): the terrain's triangles under
+// What one navmesh tile is built from (Show › Walkable ground, #175): the terrain's triangles under
 // the tile's box, four a cell about its middle as the server's map has them (a region's middle at the
 // client's inner height until the cell is sculpted, cellLift, #284, #380; a half-cell hole keeps its other triangle as the
 // ground draws it, holes.ts), and the collision faces of the placed
@@ -21,6 +21,7 @@
 import { HOLE_CELL, HOLE_FIRST, HOLE_NONE } from '../../terrain/holes'
 import { AREA_MAGMA, AREA_SLIME, AREA_WATER, type TileInput } from './navBuild'
 import type { NavLiquids } from './navLiquids'
+import { LIQUID_CELLS } from '../../water/liquids'
 
 /** The ground's fields a tile reads: a Terrain has them. */
 export interface NavGround {
@@ -77,17 +78,21 @@ export interface PlacedLiquid {
 	areas: Uint8Array
 }
 
+/** A placed model's box (every vertex of its faces and liquids) and the placement's x and z. */
+export interface PlacedBox {
+	min: [number, number, number]
+	max: [number, number, number]
+	origin: [number, number]
+}
+
 /**
  * A placed model's collision faces in world space, nine floats a triangle, their box, the placement's
  * x and z, and how many triangles each of its groups holds in turn (the server's GroupModels: an M2's
  * hull is one, a WMO's groups and doodads one each). A WMO's liquids come too; the box holds their
  * vertices, dry ones as well, as the server's height span does.
  */
-export interface PlacedCollision {
+export interface PlacedCollision extends PlacedBox {
 	tris: Float32Array
-	min: [number, number, number]
-	max: [number, number, number]
-	origin: [number, number]
 	groups: Uint32Array
 	liquid?: PlacedLiquid | null
 }
@@ -109,25 +114,223 @@ export function liquidTypeArea(t: number): number {
 	}
 }
 
-/** Moves the points of `local` by the column-major matrix `m` into `out`, growing the box [min, max]. */
-function movePoints(local: Float32Array, m: ArrayLike<number>, out: Float32Array, min: number[], max: number[]) {
-	for (let i = 0; i < local.length; i += 3) {
+/**
+ * Moves the points of `local` from float `from` to `to` by the column-major matrix `m` into `out` from
+ * `outAt` (or nowhere, for the box alone: #849), growing the box [min, max]. The matrix and the box sit
+ * in locals through the loop, which runs over a 15 MB WMO (Stormwind's) in a few ms.
+ */
+function movePoints(local: Float32Array, from: number, to: number, m: ArrayLike<number>, out: Float32Array | null, outAt: number, min: number[], max: number[]) {
+	const m0 = m[0],
+		m1 = m[1],
+		m2 = m[2],
+		m4 = m[4],
+		m5 = m[5],
+		m6 = m[6],
+		m8 = m[8],
+		m9 = m[9],
+		m10 = m[10],
+		m12 = m[12],
+		m13 = m[13],
+		m14 = m[14]
+	let lx = min[0],
+		ly = min[1],
+		lz = min[2],
+		hx = max[0],
+		hy = max[1],
+		hz = max[2]
+	const shift = outAt - from
+	for (let i = from; i < to; i += 3) {
 		const x = local[i],
 			y = local[i + 1],
 			z = local[i + 2]
-		const wx = m[0] * x + m[4] * y + m[8] * z + m[12]
-		const wy = m[1] * x + m[5] * y + m[9] * z + m[13]
-		const wz = m[2] * x + m[6] * y + m[10] * z + m[14]
-		out[i] = wx
-		out[i + 1] = wy
-		out[i + 2] = wz
-		if (wx < min[0]) min[0] = wx
-		if (wy < min[1]) min[1] = wy
-		if (wz < min[2]) min[2] = wz
-		if (wx > max[0]) max[0] = wx
-		if (wy > max[1]) max[1] = wy
-		if (wz > max[2]) max[2] = wz
+		const wx = m0 * x + m4 * y + m8 * z + m12
+		const wy = m1 * x + m5 * y + m9 * z + m13
+		const wz = m2 * x + m6 * y + m10 * z + m14
+		if (out) {
+			const o = i + shift
+			out[o] = wx
+			out[o + 1] = wy
+			out[o + 2] = wz
+		}
+		if (wx < lx) lx = wx
+		if (wy < ly) ly = wy
+		if (wz < lz) lz = wz
+		if (wx > hx) hx = wx
+		if (wy > hy) hy = wy
+		if (wz > hz) hz = wz
 	}
+	min[0] = lx
+	min[1] = ly
+	min[2] = lz
+	max[0] = hx
+	max[1] = hy
+	max[2] = hz
+}
+
+/**
+ * The box `placeFaces` gives the faces of `local` (and the model's `liquid`) moved by `m`, to the bit,
+ * without placing them: what the main thread needs of a placement while the workers place the faces (#849).
+ */
+export function placedBox(local: Float32Array, m: ArrayLike<number>, liquid?: ModelLiquid | null): PlacedBox {
+	const min: [number, number, number] = [Infinity, Infinity, Infinity]
+	const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+	movePoints(local, 0, local.length, m, null, 0, min, max)
+	if (liquid && liquid.types.length > 0) movePoints(liquid.verts, 0, liquid.verts.length, m, null, 0, min, max)
+	return { min, max, origin: [m[12], m[14]] }
+}
+
+/**
+ * What the main thread keeps of a model type beyond its faces (#866): where each group's triangles
+ * start (`groupStarts`), each group's box in the model's frame (six floats: the lowest x, y and z of
+ * its faces, then the highest; Infinity and -Infinity for an empty group), and its liquids' box, null
+ * without liquids. The groups' sizes add up to the faces (collision.go).
+ */
+export interface TypeIndex {
+	starts: Uint32Array
+	boxes: Float32Array
+	liquidBox: Float32Array | null
+}
+
+const startsOf = new WeakMap<Uint32Array, Uint32Array>()
+const indexOf = new WeakMap<Float32Array, TypeIndex>()
+
+/** Where each of a model type's groups starts, in triangles, and the end of the last: kept for each `groups` array. */
+export function groupStarts(groups: Uint32Array): Uint32Array {
+	let s = startsOf.get(groups)
+	if (!s) {
+		s = new Uint32Array(groups.length + 1)
+		for (let g = 0; g < groups.length; g++) s[g + 1] = s[g] + groups[g]
+		startsOf.set(groups, s)
+	}
+	return s
+}
+
+/** The box of the points of `local` from float `from` to `to`, into `out` at `o`. */
+function localBox(local: Float32Array, from: number, to: number, out: Float32Array, o: number) {
+	let lx = Infinity,
+		ly = Infinity,
+		lz = Infinity,
+		hx = -Infinity,
+		hy = -Infinity,
+		hz = -Infinity
+	for (let i = from; i < to; i += 3) {
+		const x = local[i],
+			y = local[i + 1],
+			z = local[i + 2]
+		if (x < lx) lx = x
+		if (y < ly) ly = y
+		if (z < lz) lz = z
+		if (x > hx) hx = x
+		if (y > hy) hy = y
+		if (z > hz) hz = z
+	}
+	out[o] = lx
+	out[o + 1] = ly
+	out[o + 2] = lz
+	out[o + 3] = hx
+	out[o + 4] = hy
+	out[o + 5] = hz
+}
+
+/**
+ * A model type's index (`TypeIndex`), worked out on the first ask for its faces `tris` and kept. The
+ * boxes come with the /wow/collision reply (`sent`, collision.go's pointsBox, the same to the bit,
+ * #869); without them, one pass over every vertex works them out.
+ */
+export function typeIndex(tris: Float32Array, groups: Uint32Array, liquid?: ModelLiquid | null, sent?: { boxes: Float32Array; liquidBox: Float32Array }): TypeIndex {
+	let ix = indexOf.get(tris)
+	if (ix) return ix
+	const starts = groupStarts(groups)
+	let boxes = sent?.boxes
+	if (!boxes || boxes.length !== groups.length * 6) {
+		boxes = new Float32Array(groups.length * 6)
+		for (let g = 0; g < groups.length; g++) localBox(tris, starts[g] * 9, Math.min(tris.length, starts[g + 1] * 9), boxes, g * 6)
+	}
+	let liquidBox: Float32Array | null = null
+	if (liquid && liquid.types.length > 0) {
+		liquidBox = sent?.liquidBox ?? null
+		if (!liquidBox) {
+			liquidBox = new Float32Array(6)
+			localBox(liquid.verts, 0, liquid.verts.length, liquidBox, 0)
+		}
+	}
+	ix = { starts, boxes, liquidBox }
+	indexOf.set(tris, ix)
+	return ix
+}
+
+/** How much wider than its moved corners a group's placed box is kept, against the rounding of each vertex's move (yd). */
+const WIDE = 1e-3
+
+/** Local box `b` at `o` moved by `m`, the box of its eight corners WIDE wider all round, into `out` at `w`; an empty box stays empty. */
+function wideBox(b: Float32Array, o: number, m: ArrayLike<number>, out: Float64Array, w: number) {
+	if (!(b[o] <= b[o + 3])) {
+		out[w] = out[w + 1] = out[w + 2] = Infinity
+		out[w + 3] = out[w + 4] = out[w + 5] = -Infinity
+		return
+	}
+	for (let k = 0; k < 3; k++) {
+		// Each axis's lowest and highest over the corners: each term's lesser and greater of the box's two ends.
+		let lo = m[12 + k],
+			hi = lo
+		for (let a = 0; a < 3; a++) {
+			const c = m[a * 4 + k]
+			const p = c * b[o + a],
+				q = c * b[o + 3 + a]
+			lo += Math.min(p, q)
+			hi += Math.max(p, q)
+		}
+		out[w + k] = lo - WIDE
+		out[w + 3 + k] = hi + WIDE
+	}
+}
+
+/**
+ * The box `placedBox` gives a placement by `m` of a model type's faces `local` (indexed by `index`,
+ * with its `liquid`), to the bit, and each of its groups' boxes, a little wider than the group's moved
+ * faces (six numbers a group, as `TypeIndex.boxes`) (#866). Only the groups that may reach past the
+ * others are moved vertex by vertex: the box is the union of the groups', so a group whose wider box
+ * lies inside the union so far changes nothing. Of Stormwind's WMO, 15 MB, a few groups are moved
+ * rather than all 1.2M triangles.
+ */
+export function placedBoxes(local: Float32Array, index: TypeIndex, m: ArrayLike<number>, liquid?: ModelLiquid | null): { box: PlacedBox; groups: Float64Array } {
+	const n = index.starts.length - 1
+	const wet = !!(liquid && liquid.types.length > 0 && index.liquidBox)
+	const parts = n + (wet ? 1 : 0)
+	// The groups' boxes, then the liquids'.
+	const wide = new Float64Array(parts * 6)
+	for (let g = 0; g < n; g++) wideBox(index.boxes, g * 6, m, wide, g * 6)
+	if (wet) wideBox(index.liquidBox!, 0, m, wide, n * 6)
+	const min: [number, number, number] = [Infinity, Infinity, Infinity]
+	const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+	const done = new Uint8Array(parts)
+	const move = (g: number) => {
+		done[g] = 1
+		if (g < n) movePoints(local, index.starts[g] * 9, Math.min(local.length, index.starts[g + 1] * 9), m, null, 0, min, max)
+		else movePoints(liquid!.verts, 0, liquid!.verts.length, m, null, 0, min, max)
+	}
+	// First the part reaching furthest each way, so the union starts near its end and most parts are passed by.
+	for (let k = 0; k < 6; k++) {
+		let best = -1
+		for (let g = 0; g < parts; g++) {
+			const v = wide[g * 6 + k]
+			if (!isFinite(v)) continue
+			if (best < 0 || (k < 3 ? v < wide[best * 6 + k] : v > wide[best * 6 + k])) best = g
+		}
+		if (best >= 0 && !done[best]) move(best)
+	}
+	for (let g = 0; g < parts; g++) {
+		if (done[g] || !isFinite(wide[g * 6])) continue
+		const o = g * 6
+		if (wide[o] < min[0] || wide[o + 1] < min[1] || wide[o + 2] < min[2] || wide[o + 3] > max[0] || wide[o + 4] > max[1] || wide[o + 5] > max[2]) move(g)
+	}
+	return { box: { min, max, origin: [m[12], m[14]] }, groups: wet ? wide.slice(0, n * 6) : wide }
+}
+
+/** Whether group `g`'s box in `boxes` (six numbers a group) meets [x0, x1] × [z0, z1], as boxMeets tests a placement's. */
+export function groupMeets(boxes: ArrayLike<number>, g: number, x0: number, z0: number, x1: number, z1: number): boolean {
+	const o = g * 6
+	return !(boxes[o + 3] < x0 || boxes[o] > x1 || boxes[o + 5] < z0 || boxes[o + 2] > z1)
 }
 
 /**
@@ -138,67 +341,159 @@ export function placeFaces(local: Float32Array, m: ArrayLike<number>, groups?: U
 	const tris = new Float32Array(local.length)
 	const min: [number, number, number] = [Infinity, Infinity, Infinity]
 	const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
-	movePoints(local, m, tris, min, max)
-	let placedLiquid: PlacedLiquid | null = null
-	if (liquid && liquid.types.length > 0) {
-		const verts = new Float32Array(liquid.verts.length)
-		movePoints(liquid.verts, m, verts, min, max)
-		const areas = new Uint8Array(liquid.types.length)
-		for (let t = 0; t < areas.length; t++) areas[t] = liquidTypeArea(liquid.types[t])
-		placedLiquid = { verts, idx: liquid.idx, areas }
-	}
-	// A mirrored placement (a negative scale) turns the faces inside out: wind them back.
-	const det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2])
-	if (det < 0) {
-		for (let i = 0; i < tris.length; i += 9) {
-			for (let k = 0; k < 3; k++) {
-				const t = tris[i + 3 + k]
-				tris[i + 3 + k] = tris[i + 6 + k]
-				tris[i + 6 + k] = t
-			}
+	movePoints(local, 0, local.length, m, tris, 0, min, max)
+	const placedLiquid = placeLiquid(liquid, m, min, max)
+	if (mirrored(m)) windBack(tris, 0, tris.length)
+	return { tris, min, max, origin: [m[12], m[14]], groups: groups ?? Uint32Array.of(local.length / 9), liquid: placedLiquid }
+}
+
+/** A model's liquid moved by `m`, growing [min, max]; null without one. */
+function placeLiquid(liquid: ModelLiquid | null | undefined, m: ArrayLike<number>, min: number[], max: number[]): PlacedLiquid | null {
+	if (!liquid || liquid.types.length === 0) return null
+	const verts = new Float32Array(liquid.verts.length)
+	movePoints(liquid.verts, 0, liquid.verts.length, m, verts, 0, min, max)
+	const areas = new Uint8Array(liquid.types.length)
+	for (let t = 0; t < areas.length; t++) areas[t] = liquidTypeArea(liquid.types[t])
+	return { verts, idx: liquid.idx, areas }
+}
+
+/** Whether `m` mirrors (a negative scale), which turns the faces inside out: they are wound back. */
+function mirrored(m: ArrayLike<number>): boolean {
+	return m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]) < 0
+}
+
+/** Winds the triangles of `tris` from float `from` to `to` the other way round. */
+function windBack(tris: Float32Array, from: number, to: number) {
+	for (let i = from; i < to; i += 9) {
+		for (let k = 0; k < 3; k++) {
+			const t = tris[i + 3 + k]
+			tris[i + 3 + k] = tris[i + 6 + k]
+			tris[i + 6 + k] = t
 		}
 	}
-	return { tris, min, max, origin: [m[12], m[14]], groups: groups ?? Uint32Array.of(local.length / 9), liquid: placedLiquid }
+}
+
+/**
+ * The faces of the groups of a model type flagged in `want`, moved by `m` as `placeFaces` moves them,
+ * one after another in `groups`' order, with the placement's `box` and the type's `liquid` (#866). A
+ * group left out counts 0 triangles, so a gather still numbers every group, and a gather whose reach
+ * misses a group's box (`groupMeets`) gets the same triangles with it left out. `local` need hold only
+ * the groups wanted (a worker's copy of a type holds those it was sent); `old`, faces of the same
+ * placement placed before, gives the groups it holds without moving them again.
+ */
+export function placeGroups(local: Float32Array, groups: Uint32Array, m: ArrayLike<number>, want: Uint8Array, box: PlacedBox, liquid: ModelLiquid | null, old: PlacedCollision | null): PlacedCollision {
+	const starts = groupStarts(groups)
+	const n = groups.length
+	let size = 0
+	for (let g = 0; g < n; g++) if (want[g]) size += starts[g + 1] - starts[g]
+	const tris = new Float32Array(size * 9)
+	const counts = new Uint32Array(n)
+	const flip = mirrored(m)
+	const min = [Infinity, Infinity, Infinity]
+	const max = [-Infinity, -Infinity, -Infinity]
+	let at = 0
+	let oldAt = 0
+	for (let g = 0; g < n; g++) {
+		const c = starts[g + 1] - starts[g]
+		const had = old ? old.groups[g] : 0
+		if (want[g]) {
+			if (had) tris.set(old!.tris.subarray(oldAt * 9, (oldAt + c) * 9), at * 9)
+			else {
+				movePoints(local, starts[g] * 9, starts[g + 1] * 9, m, tris, at * 9, min, max)
+				if (flip) windBack(tris, at * 9, (at + c) * 9)
+			}
+			counts[g] = c
+			at += c
+		}
+		oldAt += had
+	}
+	return { tris, min: box.min, max: box.max, origin: box.origin, groups: counts, liquid: old ? old.liquid : placeLiquid(liquid, m, min, max) }
 }
 
 /**
  * The heights client tile (ax, az) of the map is voxelized between, as the server's builder takes
  * them (MapBuilder::getTileBounds): the lowest and highest of every vertex it loads for the tile, the
- * ground's (its own cells and a cell's row of each neighbour's, holes and deep chunks left out) and
- * every vertex of the models the tile places, however far they reach. Which models those are follows
- * the export: the tile an origin falls in, clamped to the block; a model whose faces reach over
- * another tile counts there too, as a WMO is placed in every tile it spans. The span sets where the
- * voxels' height steps fall, which decides whether a gap a hair over the agent's height (a floor
- * 1.55 yd over the ground under Northshire Abbey, #282) is walkable, so the browser's tiles take the
- * server's. `deep` tells a cell of a deep chunk; `out` is [min, max], Infinity and -Infinity when
- * nothing is there.
+ * ground's (adtGroundSpan) and every vertex of the models the tile places (adtModelSpan). The span
+ * sets where the voxels' height steps fall, which decides whether a gap a hair over the agent's
+ * height (a floor 1.55 yd over the ground under Northshire Abbey, #282) is walkable, so the browser's
+ * tiles take the server's. `out` is [min, max], Infinity and -Infinity when nothing is there.
  */
-export function adtHeightSpan(ground: NavGround, models: readonly PlacedCollision[], ax: number, az: number, adtYards: number, deep: ((gx: number, gz: number) => boolean) | null, out: [number, number]): [number, number] {
+export function adtHeightSpan(ground: NavGround, models: readonly PlacedBox[], ax: number, az: number, adtYards: number, deep: ((gx: number, gz: number) => boolean) | null, out: [number, number]): [number, number] {
+	adtGroundSpan(ground, ax, az, adtYards, deep, out)
+	return adtModelSpan(models, Math.max(1, Math.round(ground.size / Math.round(adtYards / ground.cellSize))), ax, az, adtYards, out)
+}
+
+/**
+ * The ground's part of client tile (ax, az)'s height span (adtHeightSpan): every corner and cell
+ * middle of its own cells and a cell's row of each neighbour's, holes and deep chunks left out. It
+ * depends only on the heights, holes, inner lifts and deep chunks, so the walkable-ground view keeps
+ * it until a ground change meets the tile (#868). `deep` tells a cell of a deep chunk, and is asked
+ * once a liquid chunk's run of cells in a row, since a whole chunk is deep or not. `out` is [min, max].
+ */
+export function adtGroundSpan(ground: NavGround, ax: number, az: number, adtYards: number, deep: ((gx: number, gz: number) => boolean) | null, out: [number, number]): [number, number] {
 	let lo = Infinity
 	let hi = -Infinity
 	const per = Math.round(adtYards / ground.cellSize)
-	const side = Math.max(1, Math.round(ground.size / per))
 	const x0 = Math.max(0, ax * per - 1),
 		x1 = Math.min(ground.size - 1, (ax + 1) * per)
 	const z0 = Math.max(0, az * per - 1),
 		z1 = Math.min(ground.size - 1, (az + 1) * per)
 	const h = ground.heights
 	const v = ground.verts
-	const lifted = !!ground.innerLift
+	const size = ground.size
+	const holes = ground.holes
+	const lift = ground.innerLift ?? null
+	const base = ground.innerBase ?? null
 	for (let gz = z0; gz <= z1; gz++) {
-		for (let gx = x0; gx <= x1; gx++) {
-			if (ground.holes[gz * ground.size + gx] === HOLE_CELL || deep?.(gx, gz)) continue
-			const i = gz * v + gx
-			const a = h[i],
-				b = h[i + 1],
-				c = h[i + v],
-				d = h[i + v + 1]
-			// The cell's middle counts too, as the inner sample does on the server.
-			const m = lifted ? (a + b + c + d) / 4 + cellLift(ground, gx, gz) : a
-			lo = Math.min(lo, a, b, c, d, m)
-			hi = Math.max(hi, a, b, c, d, m)
+		for (let cx = x0; cx <= x1;) {
+			// A run of cells in one liquid chunk: deep or not as a whole.
+			const end = Math.min(x1, Math.floor(cx / LIQUID_CELLS) * LIQUID_CELLS + LIQUID_CELLS - 1)
+			if (deep?.(cx, gz)) {
+				cx = end + 1
+				continue
+			}
+			for (let gx = cx; gx <= end; gx++) {
+				if (holes[gz * size + gx] === HOLE_CELL) continue
+				const i = gz * v + gx
+				const j = i + v
+				const a = h[i],
+					b = h[i + 1],
+					c = h[j],
+					d = h[j + 1]
+				if (a < lo) lo = a
+				if (a > hi) hi = a
+				if (b < lo) lo = b
+				if (b > hi) hi = b
+				if (c < lo) lo = c
+				if (c > hi) hi = c
+				if (d < lo) lo = d
+				if (d > hi) hi = d
+				if (lift) {
+					// The cell's middle counts too, as the inner sample does on the server (cellLift, inlined).
+					let up = lift[gz * size + gx]
+					if (base && (Math.abs(a - base[i]) > SCULPTED_EPS || Math.abs(b - base[i + 1]) > SCULPTED_EPS || Math.abs(c - base[j]) > SCULPTED_EPS || Math.abs(d - base[j + 1]) > SCULPTED_EPS)) up = 0
+					const m = (a + b + c + d) / 4 + up
+					if (m < lo) lo = m
+					if (m > hi) hi = m
+				}
+			}
+			cx = end + 1
 		}
 	}
+	out[0] = lo
+	out[1] = hi
+	return out
+}
+
+/**
+ * Widens `out`, a client tile's span so far (adtGroundSpan's), by the models client tile (ax, az)
+ * places, however far they reach (adtHeightSpan). Which models those are follows the export: the tile
+ * an origin falls in, clamped to the `side` tiles of the block; a model whose faces reach over another
+ * tile counts there too, as a WMO is placed in every tile it spans.
+ */
+export function adtModelSpan(models: readonly PlacedBox[], side: number, ax: number, az: number, adtYards: number, out: [number, number]): [number, number] {
+	let lo = out[0]
+	let hi = out[1]
 	const bx0 = ax * adtYards,
 		bx1 = bx0 + adtYards
 	const bz0 = az * adtYards,
@@ -251,6 +546,7 @@ export class TileGatherer {
 		this.addGround(ground, x0, z0, x1, z1, liquids)
 		const groundVerts = this.vc
 		// The faces over the whole cells the ground came from, so a cut comes out the same in each tile.
+		// navScene.ts's gatherReach is this box: a model whose box misses it may come as a stand-in (#849).
 		const cs = ground.cellSize
 		this.gatherNear(models, x0 - cs, z0 - cs, x1 + cs, z1 + cs)
 		if (this.nc > 0) this.cutUnderModels(groundVerts)

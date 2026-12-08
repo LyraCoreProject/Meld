@@ -1,23 +1,25 @@
 import * as THREE from 'three'
 import type { Terrain } from '../terrain/Terrain'
-import { CHUNK_CELLS, NO_TEXTURE } from '../terrain/chunkPaint'
+import { CHUNK_CELLS, NO_TEXTURE, SLOTS } from '../terrain/chunkPaint'
 import { TILE_CHUNKS } from '../wow/format'
 import { getAsset, onAssetLoaded } from '../models/assets'
 import { patchCascadeShadows } from '../engine/shadowCascades'
 import type { ObjectLayer } from './ObjectLayer'
+import type { FrameView } from './frameView'
 import {
 	BlizzardRandomizer,
-	cellTexture,
+	cellPredominant,
 	chunkSeed,
+	clientChunkKey,
 	coverCells,
 	effectAt,
 	effectFor,
 	hasScopedEffects,
-	noScopedEffects,
 	scatterChunk,
 	TUFT_ALPHA_REF,
 	TUFT_FADE_FAR,
 	TUFT_FADE_NEAR,
+	type ClientEffects,
 	type GroundEffect,
 	type ScopedEffects,
 	type CoverBox,
@@ -106,6 +108,28 @@ function tuftMaterial(src: THREE.Material): THREE.Material {
 	return twin
 }
 
+/** What a ground effects build depends on besides the ground and the view (`GroundEffectLayer.update`). */
+export interface GroundEffectInput {
+	/** The map's texture palette. */
+	palette: readonly string[]
+	/** The map's own effect per texture. */
+	own: TextureEffects
+	/** The client's ground effect tables; null while they load, which builds nothing. */
+	tables: GroundEffectTables | null
+	/** Names everything above (and the density and the objects' version), so a change of any redraws. */
+	key: string
+	/** The buildings, under which nothing grows. */
+	objects: ObjectLayer
+	/** The client's cells per chunk (`frillDensity`). */
+	frill: number
+	/** The effects scoped to zones and areas. */
+	scoped: ScopedEffects
+	/** The client tile at the map's north-west corner (a region's first tile, 0 for a map of its own), which seeds each chunk. */
+	origin: { x: number; y: number }
+	/** Each client chunk's own effect per texture, where the map has no choice of its own; null for none (a map of its own). */
+	client: ClientEffects | null
+}
+
 /**
  * Draws the ground effects of one map: the grass tufts, flowers and pebbles the game scatters on
  * each chunk by the texture on top of each cell, placed as the client places them (`scatterChunk`,
@@ -121,6 +145,8 @@ export class GroundEffectLayer {
 	private rng = new BlizzardRandomizer()
 	/** The effect of each cell of the chunk being built, row by row. */
 	private cellEffects = new Array<GroundEffect | null>(CHUNK_CELLS * CHUNK_CELLS).fill(null)
+	/** The effect of each texture slot of the chunk being built. */
+	private slotEffects = new Array<GroundEffect | null>(SLOTS).fill(null)
 	private m = new THREE.Matrix4()
 	private q = new THREE.Quaternion()
 	private p = new THREE.Vector3()
@@ -128,7 +154,9 @@ export class GroundEffectLayer {
 	private up = new THREE.Vector3(0, 1, 0)
 	private builtAt = new THREE.Vector2(Infinity, Infinity)
 	private builtKey = ''
-	private heightVersion = -1
+	/** The client chunks' own effects the tufts were built with: a new set (read after the tab opens, #1056) redraws them. */
+	private builtClient: ClientEffects | null = null
+	private heightEditVersion = -1
 	private paintVersion = -1
 	private chunkDataVersion = -1
 	private lastBuild = 0
@@ -146,47 +174,42 @@ export class GroundEffectLayer {
 
 	setTerrain(t: Terrain) {
 		this.terrain = t
-		this.heightVersion = -1
+		this.heightEditVersion = -1
 	}
 
 	/**
-	 * Keeps the tufts around `eye` current. `key` names everything else the build depends on (the
-	 * palette, the map's own effects and the tables), so a change of any redraws. `frill` is the
-	 * client's cells per chunk (`frillDensity`), and (`tileX`, `tileY`) the client tile at the map's
-	 * north-west corner (a region's first tile, 0 for a map of its own), which seeds each chunk.
+	 * Keeps the tufts around the view's eye (`view.viewEye`) current, rebuilding at most every
+	 * REBUILD_MS of `view.now`. `input.key` names everything else the build depends on, so a change of
+	 * any redraws.
 	 */
-	update(
-		eye: THREE.Vector3,
-		palette: readonly string[],
-		own: TextureEffects,
-		tables: GroundEffectTables | null,
-		key: string,
-		now: number,
-		objects: ObjectLayer,
-		frill: number,
-		scoped: ScopedEffects = noScopedEffects(),
-		tileX = 0,
-		tileY = 0,
-	) {
+	update(view: Pick<FrameView, 'viewEye' | 'now'>, input: GroundEffectInput) {
+		const { tables, key } = input
+		const eye = view.viewEye
+		const now = view.now
 		if (!this.group.visible || !tables) return
 		this.syncTextures()
 		const t = this.terrain
 		const half = (CHUNK_CELLS * t.cellSize) / 2
 		const moved = Math.abs(eye.x - this.builtAt.x) > half || Math.abs(eye.z - this.builtAt.y) > half
-		const changed = t.heightVersion !== this.heightVersion || t.paintVersion !== this.paintVersion || t.chunkDataVersion !== this.chunkDataVersion || key !== this.builtKey || this.assetsChanged
+		const changed =
+			t.heightEditVersion !== this.heightEditVersion || t.paintVersion !== this.paintVersion || t.chunkDataVersion !== this.chunkDataVersion || key !== this.builtKey || input.client !== this.builtClient || this.assetsChanged
 		if (!moved && !changed) return
 		if (now - this.lastBuild < REBUILD_MS) return
 		this.lastBuild = now
 		this.builtAt.set(eye.x, eye.z)
 		this.builtKey = key
-		this.heightVersion = t.heightVersion
+		this.builtClient = input.client
+		this.heightEditVersion = t.heightEditVersion
 		this.paintVersion = t.paintVersion
 		this.chunkDataVersion = t.chunkDataVersion
 		this.assetsChanged = false
-		this.build(eye, palette, own, tables, objects, frill, scoped, tileX, tileY)
+		this.build(eye, input, tables)
 	}
 
-	private build(eye: THREE.Vector3, palette: readonly string[], own: TextureEffects, tables: GroundEffectTables, objects: ObjectLayer, frill: number, scoped: ScopedEffects, tileX: number, tileY: number) {
+	private build(eye: THREE.Vector3, input: GroundEffectInput, tables: GroundEffectTables) {
+		const { palette, own, objects, frill, scoped, client } = input
+		const tileX = input.origin.x
+		const tileY = input.origin.y
 		const t = this.terrain
 		const cs = t.cellSize
 		const cells = t.size
@@ -205,11 +228,11 @@ export class GroundEffectLayer {
 			const id = effectFor(p, own, tables)
 			return id ? (tables.effects[id] ?? null) : null
 		})
-		// With zone or tile choices, a cell's effect depends on its chunk's zone and its tile too: looked up
-		// once per texture, zone and tile in a build.
+		// With zone or tile choices, or the client's chunks' own effects, a cell's effect depends on its
+		// chunk too: looked up once per texture slot of each chunk.
 		const scopedOn = hasScopedEffects(scoped)
-		const byScope = new Map<number, GroundEffect | null>()
 		const cellEffects = this.cellEffects
+		const slotEffects = this.slotEffects
 		const r2 = r * r
 		let total = 0
 		for (let gz = gz0; gz <= gz1; gz++) {
@@ -217,9 +240,20 @@ export class GroundEffectLayer {
 			for (let gx = gx0; gx <= gx1; gx++) {
 				const nx = Math.min(Math.max(eye.x, gx * per), (gx + 1) * per) - eye.x
 				if (nx * nx + nz * nz > r2) continue
-				const area = t.areaIds[gz * side + gx]
+				const chunk = gz * side + gx
+				const area = t.areaIds[chunk]
 				const tx = Math.floor(gx / TILE_CHUNKS)
 				const tz = Math.floor(gz / TILE_CHUNKS)
+				const chunkOwn = client?.get(clientChunkKey(tileX * TILE_CHUNKS + gx, tileY * TILE_CHUNKS + gz))
+				for (let k = 0; k < SLOTS; k++) {
+					const tex = t.chunkSlots[chunk * SLOTS + k]
+					if (tex === NO_TEXTURE) slotEffects[k] = null
+					else if (!scopedOn && !chunkOwn) slotEffects[k] = effectOf[tex]
+					else {
+						const id = effectAt(palette[tex] ?? '', own, scoped, area, tx, tz, tables, chunkOwn)
+						slotEffects[k] = id ? (tables.effects[id] ?? null) : null
+					}
+				}
 				// Each cell's effect, by the texture that weighs most on it; none where it grows nothing.
 				let any = false
 				for (let row = 0; row < CHUNK_CELLS; row++) {
@@ -228,20 +262,8 @@ export class GroundEffectLayer {
 						const cx = gx * CHUNK_CELLS + col
 						let effect: GroundEffect | null = null
 						if (!blocked[cz * cells + cx] && !t.isHole((cx + 0.5) * cs, (cz + 0.5) * cs)) {
-							const tex = cellTexture(t.weights, t.chunkSlots, t.splatRes, side, cx, cz)
-							if (tex !== NO_TEXTURE) {
-								effect = effectOf[tex]
-								if (scopedOn) {
-									const k = ((area * 64 + tz) * 64 + tx) * 256 + tex
-									let e = byScope.get(k)
-									if (e === undefined) {
-										const id = effectAt(palette[tex] ?? '', own, scoped, area, tx, tz, tables)
-										e = id ? (tables.effects[id] ?? null) : null
-										byScope.set(k, e)
-									}
-									effect = e
-								}
-							}
+							const k = cellPredominant(t.weights, t.splatRes, cx, cz)
+							if (k >= 0) effect = slotEffects[k]
 						}
 						if (effect && effect.doodads.length === 0) effect = null
 						cellEffects[row * CHUNK_CELLS + col] = effect

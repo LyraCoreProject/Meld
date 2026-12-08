@@ -5,47 +5,42 @@ textures, place models, water and creatures, and compile the result into your ow
 VMaNGOS server. Models and textures are read live from your client's MPQ archives; nothing from the
 game is bundled.
 
-Built with [Wails v2](https://wails.io) (Go), Svelte 5 and Three.js.
+Built with [Wails v3](https://wails.io) (Go), Svelte 5 and Three.js.
 
 ## Getting started
 
 To build Meld you need:
 
-- [Go](https://go.dev/dl/) 1.26+.
+- [Go](https://go.dev/dl/) 1.27.3+.
 - [Bun](https://bun.sh), which runs the frontend tooling.
-- The [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation)
-  (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`); `wails doctor` checks the rest.
+- The Wails v3 CLI, `wails3` (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0`, the version in
+  `go.mod`) for `make dev`, `make dev-page` and `make bindings`; `wails3 doctor` checks the rest. The builds need only Go.
 - [golangci-lint](https://golangci-lint.run) v2 for `make check`
   (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); without it `make check` skips the lint.
 - `make` ([GNU Make](https://www.gnu.org/software/make/); the makefile also lists the plain
   commands). On Windows the recipes run through the `sh.exe` of [Git for Windows](https://gitforwindows.org).
 - Linux: `gtk3` and `webkit2gtk-4.1` from your distribution. Windows: the
-  [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already on Windows 10/11).
+  [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (install it if missing).
 
 To use the result you need your own WoW 1.12.1 client. To export a map into a running game you also
 need a [VMaNGOS](https://github.com/vmangos/core) server with its [MariaDB](https://mariadb.org/download/)
-database, and optionally the [Benilla](https://github.com/samwhosung/benilla) client
-([Benilla guide](docs/BENILLA.md)).
+database, and optionally the [Benilla](https://github.com/samwhosung/benilla) client.
+
+Run these commands from the repository root:
 
 ```bash
-make dev             # run with hot reload (also served at http://localhost:34115)
+make dev             # run in a window with hot reload
+make dev-page        # the same app as a browser page at http://localhost:34115 (the probes use it)
 make build-windows   # build/bin/Meld.exe
 make build-linux     # build/bin/Meld
 make test            # Go and frontend unit tests
-make check           # go vet + golangci-lint + svelte-check/tsc
+make check           # go vet + golangci-lint + ESLint + svelte-check/tsc
 ```
 
-On first start, pick your WoW 1.12 client folder in Preferences.
+GitHub Actions runs the checks and short tests on Linux at every push (`.github/workflows/check.yml`);
+its `make build-linux` job is allowed to fail for now.
 
-## Documentation
-
-The docs are also published as a site: <https://coldensjo.github.io/Meld/>.
-
-- [Manual](docs/MANUAL.md): every tool, menu, shortcut and format (also Help › Manual in the app).
-- [Benilla](docs/BENILLA.md): using the open-source Benilla client as Meld's game client.
-- [Testing](docs/TESTS.md): how to test and verify changes.
-- [Architecture](docs/architecture/): how the code is laid out, one file an area (indexed in CLAUDE.md).
-- [Design](docs/DESIGN.md): goals, rules and priorities.
+On first start, pick your WoW 1.12 client folder under Edit › Preferences… › Folders.
 
 ## Credits
 

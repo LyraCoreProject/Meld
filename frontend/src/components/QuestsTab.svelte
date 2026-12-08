@@ -1,9 +1,12 @@
 <script lang="ts">
+	import { createSearch } from '../lib/ui/search.svelte'
 	import { idMenu, idOf } from '../lib/ui/copyId'
-	import { ReadCreatureQuests, ReadObjectQuests, SaveCreatureQuests, SaveObjectQuests, SearchQuests } from '../../wailsjs/go/main/App'
-	import { vmangos } from '../../wailsjs/go/models'
+	import { ReadCreatureQuests, ReadObjectQuests, SaveCreatureQuests, SaveObjectQuests, SearchQuests } from '../lib/wails/App'
+	import { vmangos } from '../lib/wails/models'
 	import { setStatus, ui } from '../lib/state/editor.svelte'
+	import { SERVER_RELOADS } from '../lib/io/applyNote'
 	import { RowList, removeRow } from '../lib/ui/rowList.svelte'
+	import { questItems } from '../lib/io/gameCharacter'
 
 	// The Quests tab of the creature editor (#145) and of the game object editor (#293): the quests
 	// the creature or object starts (creature_questrelation, gameobject_questrelation) and ends (the
@@ -12,6 +15,7 @@
 	// `ready` is whether it can: a creature needs the Quest giver flag (onquestflag sets it), and an
 	// object must be of the Quest giver type (2), which Meld never changes for the author (#293's
 	// decision): an object of another type gets no new quests, and says why.
+	// A quest's right-click gives it to the Game Login character, completes or removes it (#962).
 
 	let { kind = 'creature', entry, name, ready, onquestflag, dirty = $bindable(false) }: { kind?: 'creature' | 'object'; entry: number; name: string; ready: boolean; onquestflag?: () => void; dirty?: boolean } = $props()
 
@@ -62,8 +66,8 @@
 
 	function save() {
 		void lists.save('Saving the quest givers', async (q) => {
-			await (kind === 'object' ? SaveObjectQuests : SaveCreatureQuests)(entry, vmangos.QuestLists.createFrom($state.snapshot(q)))
-			setStatus(`Saved the quests of ${kind === 'object' ? 'game object' : 'creature'} ${entry}: starts ${q.starts.length}, ends ${q.ends.length}. Restart the world server to see them in the game.`, 10000)
+			await (kind === 'object' ? SaveObjectQuests : SaveCreatureQuests)(entry, $state.snapshot(q) as vmangos.QuestLists)
+			setStatus(`Saved the quests of ${kind === 'object' ? 'game object' : 'creature'} ${entry}: starts ${q.starts.length}, ends ${q.ends.length}. ${SERVER_RELOADS}`, 10000)
 		})
 	}
 
@@ -73,33 +77,15 @@
 
 	function add(list: List, r: vmangos.QuestRef) {
 		if (refused || quests[list].some((q) => q.quest === r.quest)) return
-		lists.rows[list] = [...quests[list], vmangos.QuestRef.createFrom({ ...r, patchMin: 0, patchMax: 10 })]
+		lists.rows[list] = [...quests[list], { ...r, patchMin: 0, patchMax: 10 } as vmangos.QuestRef]
 	}
 
 	// Adding: a search over quest_template by title or entry.
 	let query = $state('')
-	let results = $state<vmangos.QuestRef[]>([])
-	let searching = $state(false)
-	let timer = 0
-	$effect(() => {
-		const q = query.trim()
-		clearTimeout(timer)
-		if (!q) {
-			results = []
-			return
-		}
-		timer = window.setTimeout(async () => {
-			searching = true
-			try {
-				const r = await SearchQuests(q)
-				if (q === query.trim()) results = r ?? []
-			} catch (err) {
-				lists.error = String(err)
-			} finally {
-				searching = false
-			}
-		}, 250)
-	})
+	const search = createSearch((q: string) => SearchQuests(q).then((r) => r ?? []), { empty: [] as vmangos.QuestRef[], onError: (err) => (lists.error = String(err)) })
+	const results = $derived(search.results)
+	const searching = $derived(search.searching)
+	$effect(() => search.set(query.trim() || null))
 </script>
 
 <div class="quests">
@@ -131,7 +117,7 @@
 		{:else}
 			<ul class="list">
 				{#each rows as r, i (r.quest)}
-					<li use:idMenu={{ ids: [idOf('quest', r.quest)], name: r.title }}>
+					<li use:idMenu={{ ids: [idOf('quest', r.quest)], name: r.title, actions: () => questItems(r.quest, r.title) }}>
 						<span class="lvl">[{r.level}]</span>
 						<span class="name">{r.title || '(unknown quest)'}</span>
 						<span class="dim">{r.quest}{r.patchMin > 0 || r.patchMax < 10 ? ` · patches ${r.patchMin}–${r.patchMax}` : ''}</span>
@@ -152,7 +138,7 @@
 	{#if results.length}
 		<ul class="list results">
 			{#each results as r (r.quest)}
-				<li use:idMenu={{ ids: [idOf('quest', r.quest)], name: r.title }}>
+				<li use:idMenu={{ ids: [idOf('quest', r.quest)], name: r.title, actions: () => questItems(r.quest, r.title) }}>
 					<span class="lvl">[{r.level}]</span>
 					<span class="name">{r.title}</span>
 					<span class="dim">{r.quest}</span>

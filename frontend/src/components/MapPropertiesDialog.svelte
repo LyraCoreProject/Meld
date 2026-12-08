@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { numOr0 as num } from '../lib/ui/inputs'
 	import Modal from './Modal.svelte'
 	import Slider from './Slider.svelte'
 	import TileGrid from './TileGrid.svelte'
@@ -10,13 +11,14 @@
 	import { engineRef } from '../lib/state/engineRef'
 	import { defaultMapInfo, type MapInfo } from '../lib/engine/MapDocument'
 	import { loadAreas } from '../lib/wow/areas'
-	import { LoadingScreens, MapEntries, OpenImageDialog, ReadImageFile, WriteLoadingScreen } from '../../wailsjs/go/main/App'
-	import { vmangos } from '../../wailsjs/go/models'
+	import { LoadingScreens, MapEntries, OpenImageDialog, ReadImageFile, WriteLoadingScreen } from '../lib/wails/App'
+	import { vmangos } from '../lib/wails/models'
 	import { hasBackend } from '../lib/io/backend'
-	import { base64ToBytes, bytesToBase64 } from '../lib/io/base64'
+	import { base64ToBytes, wailsBytes } from '../lib/io/base64'
 	import { fetchImage } from '../lib/wow/api'
-
-	const textureName = (p: string) => (p.startsWith('#') ? p : p.slice(p.lastIndexOf('\\') + 1).replace(/\.blp$/i, ''))
+	import { texName as textureName } from '../lib/wow/texName'
+	import { GUEST_REPLACE_REASON } from '../lib/session/peers'
+	import { isGuestMap, replaceSessionMap } from '../lib/session/shared.svelte'
 
 	// The map's facts and its world settings (File > Map Properties). The sea is one level for the
 	// whole map, so it is set here and nowhere else; a part of Azeroth keeps the client's ocean.
@@ -99,7 +101,7 @@
 			ctx.drawImage(bmp, 0, 0, LOADING_SCREEN_SIZE, LOADING_SCREEN_SIZE)
 			const px = new Uint8Array(ctx.getImageData(0, 0, LOADING_SCREEN_SIZE, LOADING_SCREEN_SIZE).data)
 			for (let i = 3; i < px.length; i += 4) px[i] = 255
-			const res = await WriteLoadingScreen(vmangos.LoadingScreenSpec.createFrom({ mapId: ref.mapId, dir: ref.dir, pixels: bytesToBase64(px) as unknown as number[] }))
+			const res = await WriteLoadingScreen({ mapId: ref.mapId, dir: ref.dir, pixels: wailsBytes(px) } as vmangos.LoadingScreenSpec)
 			await loadScreens()
 			if (info.loadingScreen !== res.row.id) setInfo({ loadingScreen: res.row.id })
 			previewKey++
@@ -131,6 +133,11 @@
 			e.setWorldTiles(maskOf(worldSquare, next))
 			return
 		}
+		// Growing makes the map again in its tab: the host's session map then goes to every guest again (#1008), a guest's can't grow.
+		if (isGuestMap(e.activeDocumentId())) {
+			setStatus(`The map could not grow: ${GUEST_REPLACE_REASON}.`, 8000)
+			return
+		}
 		const yes = await askConfirm(
 			`The tiles reach past the map's square, so the map is made again as ${sq.size}×${sq.size} tiles from tile ${sq.x}, ${sq.y}, with its ground, paint and models moved into it. That can't be undone: the map's undo history starts again.`,
 			{ title: 'Grow the map?', ok: 'Grow' },
@@ -138,7 +145,7 @@
 		if (!yes) return
 		growing = true
 		try {
-			e.growWorld(sq, maskOf(sq, next))
+			replaceSessionMap(e.activeDocumentId(), () => e.growWorld(sq, maskOf(sq, next)))
 			setStatus(`The map is now ${sq.size}×${sq.size} tiles from tile ${sq.x}, ${sq.y}.`)
 		} catch (err) {
 			setStatus(`The map could not grow: ${err instanceof Error ? err.message : err}`, 8000)
@@ -167,7 +174,6 @@
 	}
 	/** The side of a loading screen's picture (`vmangos.LoadingScreenSize`): the game stretches it to the screen. */
 	const LOADING_SCREEN_SIZE = 512
-	const num = (e: Event) => Number((e.target as HTMLInputElement).value) || 0
 	const TYPES: Array<[number, string]> = [
 		[0, 'World map'],
 		[1, 'Dungeon'],
@@ -224,6 +230,20 @@
 			{#if screenError}<span class="k"></span><span class="error">{screenError}</span>{/if}
 			<label class="k" for="mi-players">Player limit</label>
 			<input id="mi-players" type="number" min="0" value={info.maxPlayers} onchange={(e) => setInfo({ maxPlayers: Math.max(0, num(e)) })} title="0 for no limit" />
+			{#if info.type === 1 || info.type === 2}
+				<label class="k" for="mi-reset">Reset after (days)</label>
+				<input
+					id="mi-reset"
+					type="number"
+					min="0"
+					step="1"
+					value={info.resetDelay}
+					onchange={(e) => setInfo({ resetDelay: Math.max(0, Math.round(num(e))) })}
+					title="Days before a saved instance resets (the server's Rate.InstanceResetTime scales it); 0 for no lockout"
+				/>
+				<span class="k"></span>
+				<span class="dim">0 saves no one to the instance. The level a player needs to enter is the portal's Required level (World › Portals).</span>
+			{/if}
 			<span class="k">WMO-only</span>
 			<label class="check" title="The map is its first building (a WMO), with no ground, as the client's Blackfathom Deeps; publish writes no tiles"
 				><input type="checkbox" checked={!!info.wmoOnly} onchange={(e) => setInfo({ wmoOnly: (e.target as HTMLInputElement).checked })} /> The map is its first building</label
@@ -242,7 +262,8 @@
 			</span>
 		</div>
 		<p class="dim">
-			Written on publish: the kind, name, zone and loading screen into the client's Map.dbc (Picture… writes its own loading screen at once), and the kind, zone, player limit and ghost entrance into the server's map_template.
+			Written on publish: the kind, name, zone and loading screen into the client's Map.dbc (Picture… writes its own loading screen at once), and the kind, zone, player limit, reset delay and ghost entrance into the server's
+			map_template.
 		</p>
 		{#if !info.wmoOnly}
 			<div class="section">Tiles on the client's map</div>

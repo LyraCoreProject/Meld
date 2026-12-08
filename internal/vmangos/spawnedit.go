@@ -84,26 +84,44 @@ func serverSpawn(w WorldSpawn, mapID, x, y int) Spawn {
 	return s
 }
 
-// SpawnSQL turns a region's spawn edits into SQL for the server's world database. The region is
-// the block of size tiles at (x, y) of map mapName.
-func SpawnSQL(serverRoot, mapName string, x, y, size int, edits []SpawnEdit, now time.Time) (Result, error) {
+// VMaNGOSRows are rows of the VMaNGOS world database the editor reads that the spawn SQL of another
+// core carries over by their content, since that core's database has other rows under their ids: the
+// items of the equipment templates the edits name (EquipmentItemsOf, #1042) and the waypoint scripts
+// their paths name (MovementScriptsOf, #1041). A nil map is rows that couldn't be read; the zero value
+// serves VMaNGOS itself.
+type VMaNGOSRows struct {
+	Equipment map[int][3]int
+	Scripts   map[int][]ScriptStep
+}
+
+// SpawnSQL turns a region's spawn edits into SQL for the world database of core (#894). The region
+// is the block of size tiles at (x, y) of map mapName; dataDir is the client's Data folder, whose
+// Map.dbc gives the map ID when no server folder is set. from holds the VMaNGOS rows another core's
+// SQL carries over.
+func SpawnSQL(core Core, serverRoot, dataDir, mapName string, x, y, size int, edits []SpawnEdit, from VMaNGOSRows, now time.Time) (Result, error) {
 	if err := checkRegion(x, y, size); err != nil {
 		return Result{}, err
 	}
-	mapID, err := serverMapID(serverRoot, mapName)
+	mapID, err := serverMapID(serverRoot, dataDir, mapName)
 	if err != nil {
 		return Result{}, err
 	}
 	list := make([]Edit, 0, len(edits))
 	for _, e := range edits {
 		ed := Edit{Spawn: serverSpawn(e.Spawn, mapID, x, y), Created: e.Created, Deleted: e.Deleted}
+		if items, ok := from.Equipment[ed.Spawn.Equipment]; ok && ed.Spawn.Equipment > 0 {
+			ed.Spawn.EquipItems = &items
+		}
+		if ed.Spawn.Kind == Creature {
+			ed.Spawn.PathScripts = from.Scripts
+		}
 		if e.Original != nil {
 			o := serverSpawn(*e.Original, mapID, x, y)
 			ed.Original = &o
 		}
 		list = append(list, ed)
 	}
-	return ExportSQL(list, now), nil
+	return ExportSQLFor(core, list, now), nil
 }
 
 // runScript runs an SQL script against the world database through mariadb's input, one
@@ -123,7 +141,12 @@ func transactionScript(script string) string {
 // pipeMariadb runs the mariadb client with args, env added to its environment, and feeds it input.
 // It's a variable so tests can catch the script runScript sends, and fail it.
 var pipeMariadb = func(args, env []string, input string) error {
-	cmd := exec.Command("mariadb", args...)
+	guardTestDatabase("mariadb script")
+	client, err := mariadbClient()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(client, args...)
 	cmd.Env = append(os.Environ(), env...)
 	hideConsole(cmd)
 	cmd.Stdin = strings.NewReader(input)
@@ -217,12 +240,13 @@ func Emotes(dataDir string) ([]Emote, error) {
 		return nil, err
 	}
 	t := tables.emotes
-	if t == nil || t.fields < 3 {
+	if t == nil || t.fields <= t.col("Anim") {
 		return nil, nil
 	}
+	name, anim := t.col("Command"), t.col("Anim")
 	out := make([]Emote, 0, t.records)
 	for r := 0; r < t.records; r++ {
-		out = append(out, Emote{ID: int(t.u32(r, 0)), Name: t.str(r, 1), Anim: int(t.u32(r, 2))})
+		out = append(out, Emote{ID: int(t.u32(r, 0)), Name: t.str(r, name), Anim: int(t.u32(r, anim))})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil

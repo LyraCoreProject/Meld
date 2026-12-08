@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte'
 	import Modal from './Modal.svelte'
 	import { setStatus, ui } from '../lib/state/editor.svelte'
-	import { LyraCore, SetLyraCore } from '../../wailsjs/go/main/App'
+	import { LyraCore, SetLyraCore } from '../lib/wails/App'
 	import { setRealmSaves } from '../lib/state/saving'
 
 	const close = () => (ui.dialog = null)

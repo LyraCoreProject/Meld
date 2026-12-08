@@ -1,4 +1,4 @@
-import { LyraCore, VmangosPath } from '../../../wailsjs/go/main/App'
+import { LyraCore, VmangosPath } from '../wails/App'
 import { prefs, ui, wow } from '../state/editor.svelte'
 import { hasBackend } from './backend'
 import { folderGaps } from './folderGaps'

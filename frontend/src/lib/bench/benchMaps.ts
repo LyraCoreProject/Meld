@@ -1,6 +1,6 @@
 // Benchmark maps (#322): generated maps that each stress one system (instancing, draw calls, WMOs,
 // lights, skinning, terrain paint, liquids), and one that mixes them, for measuring performance
-// work (docs/TESTS.md, "Benchmark maps"). The same kind, count and seed always give the same map.
+// work. The same kind, count and seed always give the same map.
 // Models are picked from the user's own client by path, so nothing of Blizzard's is in the repo.
 import type { Engine } from '../engine/Engine'
 import type { MapDocument } from '../engine/MapDocument'
@@ -10,8 +10,8 @@ import { CHUNK_CELLS, SLOTS } from '../terrain/chunkPaint'
 import type { GenerateKind } from '../terrain/Terrain'
 import { LIQUID_CELLS, LIQUID_MAGMA, LIQUID_OCEAN, LIQUID_SLIME, LIQUID_VERTS, LIQUID_WATER, newLayer, type LiquidLayer } from '../water/liquids'
 import { listAssets } from '../wow/api'
-import { vmangos } from '../../../wailsjs/go/models'
-import { ListDisplays } from '../../../wailsjs/go/main/App'
+import { vmangos } from '../wails/models'
+import { ListDisplays } from '../wails/App'
 
 export type BenchKind = 'objects-same' | 'objects-mixed' | 'wmo' | 'lights' | 'creatures' | 'terrain' | 'water' | 'everything'
 
@@ -19,7 +19,7 @@ export interface BenchMap {
 	kind: BenchKind
 	/** The menu's name for it. */
 	label: string
-	/** What it stresses, for the probe's line and the docs. */
+	/** What it stresses, for the probe's line. */
 	stresses: string
 	/** How many of its main thing it places by default (objects, buildings, lights, creatures; chunks for terrain and water). */
 	count: number
@@ -165,57 +165,57 @@ function creatures(d: MapDocument, n: number, chosen: vmangos.DisplayEntry[], ra
 	for (let i = 0; i < n; i++) {
 		const s = chosen[Math.floor(rand() * chosen.length)]
 		const [x, z] = spot(d, rand, 8)
-		out.push(
-			vmangos.WorldSpawn.createFrom({
-				kind: 'monster',
-				guid: i + 1,
-				entry: 0,
-				name: s.names?.[0] ?? `Display ${s.id}`,
-				subname: '',
-				levelMin: 1,
-				levelMax: 1,
-				faction: 0,
-				npcFlags: 0,
-				rank: 0,
-				type: s.type,
-				x,
-				y: d.terrain.heightAt(x, z),
-				z,
-				orientation: rand() * Math.PI * 2,
-				tilt: [],
-				respawnSecs: 300,
-				respawnMaxSecs: 300,
-				display: s.id,
-				model: s.model,
-				look: s.look,
-				anim: 0,
-				scale: s.scale || 1,
-				displayScale: s.scale || 1,
-				equipment: 0,
-				equipItems: [],
-				standState: 0,
-				emoteState: 0,
-				sheathState: 0,
-				movementType: 0,
-				wanderDistance: 0,
-				waypoints: [],
-				pathFromTemplate: false,
-				events: [],
-				pool: 0,
-				poolLimit: 0,
-				poolName: '',
-				poolChance: 0,
-				poolElsewhere: 0,
-				motherPool: 0,
-				motherLimit: 0,
-				motherSize: 0,
-				motherName: '',
-				leader: 0,
-				followDist: 0,
-				followAngle: 0,
-				groupFlags: 0,
-			}),
-		)
+		out.push({
+			kind: 'monster',
+			guid: i + 1,
+			entry: 0,
+			name: s.names?.[0] ?? `Display ${s.id}`,
+			subname: '',
+			levelMin: 1,
+			levelMax: 1,
+			faction: 0,
+			npcFlags: 0,
+			rank: 0,
+			type: s.type,
+			x,
+			y: d.terrain.heightAt(x, z),
+			z,
+			orientation: rand() * Math.PI * 2,
+			tilt: [],
+			respawnSecs: 300,
+			respawnMaxSecs: 300,
+			display: s.id,
+			ownDisplay: false,
+			ownEquipment: false,
+			model: s.model,
+			look: s.look,
+			anim: 0,
+			scale: s.scale || 1,
+			displayScale: s.scale || 1,
+			equipment: 0,
+			equipItems: [],
+			standState: 0,
+			emoteState: 0,
+			sheathState: 0,
+			movementType: 0,
+			wanderDistance: 0,
+			waypoints: [],
+			pathFromTemplate: false,
+			events: [],
+			pool: 0,
+			poolLimit: 0,
+			poolName: '',
+			poolChance: 0,
+			poolElsewhere: 0,
+			motherPool: 0,
+			motherLimit: 0,
+			motherSize: 0,
+			motherName: '',
+			leader: 0,
+			followDist: 0,
+			followAngle: 0,
+			groupFlags: 0,
+		} as vmangos.WorldSpawn)
 	}
 	return out
 }

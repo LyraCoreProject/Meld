@@ -16,6 +16,11 @@ export function setRealmSaves(on: boolean) {
 	realm = on
 }
 
+/** Whether a LyraCore realm is set (setRealmSaves), so the spawns' saves go to it rather than SQL. */
+export function realmSaves(): boolean {
+	return realm
+}
+
 function show() {
 	const top = running[running.length - 1]
 	ui.saving = top ? top.label : ''

@@ -15,6 +15,12 @@ type Config struct {
 	WowPath string `json:"wowPath"`
 	// VmangosPath is the VMaNGOS server folder that map patches and SQL are written for.
 	VmangosPath string `json:"vmangosPath,omitempty"`
+	// CmangosPath is a CMaNGOS classic server folder (the one with mangosd.exe) whose map data Compile
+	// to CMaNGOS rebuilds with that server's extractors (#894). Nothing else of Meld's uses it.
+	CmangosPath string `json:"cmangosPath,omitempty"`
+	// ExternalConf is the mangosd.conf copy last picked to connect to an external database (#856), for
+	// the file dialog's start. Only its path: the connection itself lasts one session.
+	ExternalConf string `json:"externalConf,omitempty"`
 	// LyraCore is a LyraCore realm's SpacetimeDB that spawns are read from and written to instead of
 	// a VMaNGOS world database; its URL empty for none. It takes the place of VmangosPath's database
 	// when set.
@@ -26,11 +32,17 @@ type Config struct {
 	Prefs json.RawMessage `json:"prefs,omitempty"`
 	// Window is the main window's size when it was last closed.
 	Window Window `json:"window,omitempty"`
+	// ToolWindows is where each tool window opened as its own OS window (app_toolwindows.go, #909) was
+	// last closed, by kind ("history").
+	ToolWindows map[string]Place `json:"toolWindows,omitempty"`
 	// GameClient is the game Meld closes and opens around an export: "" for the WoW client (Wow.exe),
 	// "benilla" for Benilla, the open-source 1.12.1 client, which reads the same install.
 	GameClient string `json:"gameClient,omitempty"`
 	// BenillaPath is the Benilla folder (its repository, with target/release/benilla.exe built in it).
 	BenillaPath string `json:"benillaPath,omitempty"`
+	// BlenderPath is the Blender folder (a portable Blender, or its install folder) Open in Blender starts
+	// (internal/blender). Empty, Meld looks for a blender folder beside the client's, then on the PATH.
+	BlenderPath string `json:"blenderPath,omitempty"`
 	// GameWindow is how the game's window opens when Meld starts it: "" the game's own setting,
 	// "windowed" or "fullscreen", at GameResolution ("1280x720"). See game.Window.
 	GameWindow     string `json:"gameWindow,omitempty"`
@@ -54,6 +66,14 @@ type LyraCore struct {
 	URL      string `json:"url,omitempty"`
 	Token    string `json:"token,omitempty"`
 	Database string `json:"database,omitempty"`
+}
+
+// Place is a window's last position and size, in the desktop's device-independent pixels.
+type Place struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // Login is a game account to log in with after a region export.

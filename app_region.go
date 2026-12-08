@@ -10,8 +10,6 @@ import (
 
 	"Meld/internal/mpq"
 	"Meld/internal/vmangos"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // serveNavTile serves /wow/navtile?map=&x=&y= (#240): a tile of the server's movement maps for the
@@ -79,6 +77,18 @@ func (a *App) LoadBaseRegionPaint(mapName string, x, y, size int) (*vmangos.Regi
 		return nil, err
 	}
 	return a.handOffAlpha(vmangos.ReadBaseRegionPaint(dataDir, mapName, x, y, size))
+}
+
+// LoadBaseRegionEffects reads the ground effect each chunk's own layers give a texture in a block, as
+// the client has them without Meld's patch: the ones a compile keeps (#1056), for the tufts of a
+// region opened from a file, or from the client after an earlier compile. Each chunk has its index
+// across the block and its layers only; a tile only Meld's patch has is left out.
+func (a *App) LoadBaseRegionEffects(mapName string, x, y, size int) ([]vmangos.ChunkView, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return nil, err
+	}
+	return vmangos.ReadBaseRegionEffects(dataDir, mapName, x, y, size)
 }
 
 // handOffAlpha puts a region view's alpha maps in the handoffs for the page to fetch (AlphaURL),
@@ -180,15 +190,51 @@ func (a *App) SaveRegion(edit vmangos.RegionEdit) (vmangos.RegionResult, error) 
 
 // RegionPending builds an edited block as SaveRegion would and says what differs from the client's
 // patch (RegionResult.Files, Changed), without writing anything or closing the game: Launch asks it
-// whether the open region has edits the client lacks (#214), and Compile to Server whether the patch
-// it builds from is current.
+// whether the open region has edits the client lacks (#214), Compile to Server whether the patch
+// it builds from is current, and the Changes window which files a compile writes and why
+// (RegionResult.List, #959).
 func (a *App) RegionPending(edit vmangos.RegionEdit) (vmangos.RegionResult, error) {
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return vmangos.RegionResult{}, err
 	}
-	_, res, err := vmangos.RegionChanges(dataDir, edit)
-	return res, err
+	files, res, err := vmangos.RegionChanges(dataDir, edit)
+	if err != nil {
+		return res, err
+	}
+	res.List = vmangos.DescribeRegion(dataDir, edit, files)
+	return res, nil
+}
+
+// PublishPending is what Publish would write for map m, without writing anything (#959): the client
+// files that differ from the patch's copies, and the world database's rows. While the export's core is
+// CMaNGOS classic, a dungeon's instance_template row, which Compile to CMaNGOS Server leaves in an SQL
+// file, follows the map_template row (#1085).
+func (a *App) PublishPending(m vmangos.MapSpec, core string) (vmangos.PublishPreview, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return vmangos.PublishPreview{}, err
+	}
+	p, err := vmangos.PreviewPublish(dataDir, dataDir, m)
+	if err != nil {
+		return p, err
+	}
+	if vmangos.ParseCore(core) == vmangos.CMaNGOSClassic {
+		if row, ok := vmangos.CMaNGOSInstanceRow(m, a.CmangosPath()); ok {
+			p.Rows = append(p.Rows, row)
+		}
+	}
+	return p, nil
+}
+
+// WaitingClientFiles lists the client files already written that wait for the game to close (#661),
+// for the Changes window (#959).
+func (a *App) WaitingClientFiles() ([]vmangos.FileChange, error) {
+	dataDir, err := a.clientDataDir()
+	if err != nil {
+		return nil, err
+	}
+	return vmangos.WaitingFiles(dataDir)
 }
 
 // RegionMapID is the map ID the client's Map.dbc gives a region's folder, or -1 for a folder it lacks:
@@ -223,6 +269,9 @@ func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
 			a.serverBusy.Store(false)
 		}
 	}()
+	if externalOn() {
+		return errExternal
+	}
 	clientDir, err := a.clientRoot()
 	if err != nil {
 		return err
@@ -231,7 +280,7 @@ func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
 	if server == "" {
-		return errors.New("set the VMaNGOS server folder first (Preferences › VMaNGOS Server Folder)")
+		return errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}
 	if mapID < 0 {
 		return errors.New("only a continent of the client updates this way")
@@ -242,7 +291,7 @@ func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
 	started = true
 	go func() {
 		defer a.serverBusy.Store(false)
-		logf := func(line string) { runtime.EventsEmit(a.ctx, "servermaps:log", line) }
+		logf := func(line string) { a.emit("servermaps:log", line) }
 		msg := ""
 		plan := vmangos.PublishPlan{ClientRoot: clientDir, ServerRoot: server, SkipMoveMaps: !a.buildMoveMaps()}
 		dataDir := filepath.Join(clientDir, "Data")
@@ -251,7 +300,7 @@ func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
 		} else if err := vmangos.UpdateServerMaps(plan, dataDir, uint32(mapID), tiles, logf); err != nil {
 			msg = err.Error()
 		}
-		runtime.EventsEmit(a.ctx, "servermaps:done", msg)
+		a.emit("servermaps:done", msg)
 	}()
 	return nil
 }
@@ -287,6 +336,9 @@ func (a *App) PublishVmangosMap(m vmangos.MapSpec) (err error) {
 			a.serverBusy.Store(false)
 		}
 	}()
+	if externalOn() {
+		return errExternal
+	}
 	clientDir, err := a.clientRoot()
 	if err != nil {
 		return err
@@ -295,19 +347,19 @@ func (a *App) PublishVmangosMap(m vmangos.MapSpec) (err error) {
 	server := a.cfg.VmangosPath
 	a.cfgMu.Unlock()
 	if server == "" {
-		return errors.New("set the VMaNGOS server folder first (Preferences › VMaNGOS Server Folder)")
+		return errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}
 	started = true
 	go func() {
 		defer a.serverBusy.Store(false)
-		logf := func(line string) { runtime.EventsEmit(a.ctx, "publish:log", line) }
+		logf := func(line string) { a.emit("publish:log", line) }
 		msg := ""
 		if err := a.waitForGameClosed(filepath.Join(clientDir, "Data"), logf); err != nil {
 			msg = err.Error()
 		} else if err := vmangos.Publish(vmangos.PublishPlan{ClientRoot: clientDir, ServerRoot: server, SkipMoveMaps: !a.buildMoveMaps()}, m, logf); err != nil {
 			msg = err.Error()
 		}
-		runtime.EventsEmit(a.ctx, "publish:done", msg)
+		a.emit("publish:done", msg)
 	}()
 	return nil
 }

@@ -98,6 +98,11 @@ func BenillaBuilt(folder string) bool {
 	return err == nil && !st.IsDir()
 }
 
+// isLauncher reports whether exe is Meld's launcher, with or without .exe.
+func isLauncher(exe string) bool {
+	return strings.TrimSuffix(filepath.Base(exe), ".exe") == strings.TrimSuffix(launcherImage, ".exe")
+}
+
 // envStarter is a Runner that can also start a program with extra environment variables.
 type envStarter interface {
 	StartEnv(dir, name string, env []string, args ...string) error
@@ -246,8 +251,7 @@ func (s Session) startBenilla() error {
 	}
 	exe := BenillaExe(s.Benilla)
 	var err error
-	launcher := strings.TrimSuffix(filepath.Base(exe), ".exe") == strings.TrimSuffix(launcherImage, ".exe")
-	if r, ok := s.Run.(loggedStarter); ok && launcher {
+	if r, ok := s.Run.(loggedStarter); ok && isLauncher(exe) {
 		// The launcher is a windowed program: no console beside the game, its log in a file.
 		err = r.StartLogged(s.Benilla, exe, LauncherLog(s.Benilla), env)
 	} else if r, ok := s.Run.(envStarter); ok {

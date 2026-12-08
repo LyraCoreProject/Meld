@@ -17,12 +17,16 @@ import { ObjectLayer } from '../src/lib/world/ObjectLayer.ts'
 import { LiquidMap, newLiquidBrush, paintLiquid } from '../src/lib/water/liquids.ts'
 import { newPath } from '../src/lib/terrain/paths.ts'
 import type { Tool, ToolContext } from '../src/lib/tools/Tool.ts'
-import { PaintTool, RoadTool, SculptTool, WaterTool } from '../src/lib/tools/TerrainTools.ts'
+import { PaintTool } from '../src/lib/tools/PaintTool.ts'
+import { RoadTool } from '../src/lib/tools/RoadTool.ts'
+import { SculptTool } from '../src/lib/tools/SculptTool.ts'
+import { WaterTool } from '../src/lib/tools/WaterTool.ts'
 import { ClearTool } from '../src/lib/tools/ClearTool.ts'
 import { MapDataTool } from '../src/lib/tools/MapDataTool.ts'
 import { StampTool } from '../src/lib/tools/StampTool.ts'
 import { PathTool } from '../src/lib/tools/PathTool.ts'
-import { PlaceTool, SelectTool } from '../src/lib/tools/ObjectTools.ts'
+import { PlaceTool } from '../src/lib/tools/PlaceTool.ts'
+import { SelectTool } from '../src/lib/tools/SelectTool.ts'
 import { DoodadBrushTool } from '../src/lib/tools/DoodadBrushTool.ts'
 import { newStackItem } from '../src/lib/tools/brushStack.ts'
 import { DEFAULT_ENTRY } from '../src/lib/tools/doodadBrush.ts'
@@ -32,7 +36,7 @@ import { SpawnLayer, cloneSpawn } from '../src/lib/world/SpawnLayer.ts'
 import { selectObjects } from '../src/lib/state/selection.ts'
 import { areaCells, areaShape } from '../src/lib/state/areaSelection.ts'
 import { copyObjects, copyRegion, pasteObjects, pasteRegion, type MapClip, type ObjectClip } from '../src/lib/world/clipboard.ts'
-import { vmangos } from '../wailsjs/go/models'
+import { vmangos } from '../src/lib/wails/models'
 import type { SpawnPaths } from '../src/lib/world/SpawnPaths.ts'
 import type { SculptMode } from '../src/lib/state/editor.svelte.ts'
 import type { CullView } from '../src/lib/world/instanceCull.ts'
@@ -82,7 +86,7 @@ function reset() {
 
 /** A creature of the region, for the Select tool's spawn and path rows. */
 function creature(guid: number, x: number, z: number, y = 10, entry = 100): vmangos.WorldSpawn {
-	return vmangos.WorldSpawn.createFrom({
+	return {
 		kind: 'monster',
 		guid,
 		entry,
@@ -96,7 +100,7 @@ function creature(guid: number, x: number, z: number, y = 10, entry = 100): vman
 		leader: 0,
 		pool: 0,
 		motherPool: 0,
-	})
+	} as Partial<vmangos.WorldSpawn> as vmangos.WorldSpawn
 }
 
 interface World {
@@ -150,7 +154,7 @@ function world(): World {
 	paintLiquid(liquids, t, pond)
 	const spawns = new SpawnLayer()
 	const kobold = creature(1, 40, 40, t.heightAt(40, 40))
-	const point = (x: number, z: number) => vmangos.Waypoint.createFrom({ x, y: t.heightAt(x, z), z, orientation: 0, waitMs: 0, wanderDistance: 0, scriptId: 0 })
+	const point = (x: number, z: number) => ({ x, y: t.heightAt(x, z), z, orientation: 0, waitMs: 0, wanderDistance: 0, scriptId: 0 }) as vmangos.Waypoint
 	kobold.waypoints = [point(40, 40), point(50, 44)]
 	spawns.set([kobold])
 	const history = new History({ dirty() {}, sync() {} })

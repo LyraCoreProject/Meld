@@ -1,10 +1,13 @@
-// View › Walkable ground (#175): the server's navmesh as VMaNGOS would build it, drawn over the
+// Show › Walkable ground (#175): the server's navmesh as VMaNGOS would build it, drawn over the
 // ground around the camera, and a path test between two clicked points. Tiles (navBuild.ts) are
 // built nearest first within RANGE of the camera's target, a few each frame within BUDGET_MS, and
 // built again QUIET_MS after the ground or the models stop changing: only those a changed model (#509)
 // or a sculpt or hole stroke (#620) meets, and all of them for a change to the liquids or the sea. A
-// tile's triangles are gathered here and Recast builds it in a Web Worker (navJobs.ts, #508), whose
-// Detour bytes go into the navmesh kept here for the path test; without workers the build runs here. Nothing runs while the view is
+// Web Worker (navJobs.ts, #508) gathers a tile's triangles from its copy of the ground, liquids and
+// placed models, which this keeps up to date (navScene.ts, #633; this works out only the models'
+// boxes, and the worker places their faces where a tile needs them, #849), and Recast builds it there; its
+// Detour bytes go into the navmesh kept here for the path test. Without workers the gathering and the
+// build run here. Nothing runs while the view is
 // off: the Engine calls `update` only while it is on, and `clear` frees the WASM side when it goes off.
 // In server mode (#240, navServer.ts) the tiles are instead the server's own, one a client tile, read
 // from its movement maps, and nothing is built.
@@ -18,29 +21,14 @@ import { isHelper } from '../../models/helpers'
 import type { ObjectLayer } from '../ObjectLayer'
 import type { Terrain } from '../../terrain/Terrain'
 import { LIQUID_CELLS, type LiquidMap } from '../../water/liquids'
-import {
-	AREA_MAGMA,
-	AREA_SLIME,
-	AREA_STEEP,
-	AREA_WATER,
-	AREA_WATER_TRANSITION,
-	NAV_GROUND,
-	NAV_MAGMA,
-	NAV_SLIME,
-	NAV_WATER,
-	TileBuilder,
-	loadRecast,
-	tileJob,
-	vmangosSettings,
-	type NavSettings,
-	type Recast,
-	type TileOutput,
-} from './navBuild'
-import { buildInWorker, navWorkerRoom, navWorkersReady, stopNavWorkers } from './navJobs'
-import { TileGatherer, adtHeightSpan, placeFaces, type ModelLiquid, type PlacedCollision } from './navGeometry'
+import { AREA_MAGMA, AREA_SLIME, AREA_STEEP, AREA_WATER, AREA_WATER_TRANSITION, NAV_GROUND, NAV_MAGMA, NAV_SLIME, NAV_WATER, TileBuilder, loadRecast, vmangosSettings, type NavSettings, type Recast, type TileOutput } from './navBuild'
+import { buildInWorker, navWorkerGeneration, navWorkerRoom, navWorkersReady, sendNavScene, stopNavWorkers } from './navJobs'
+import { PlacedModels, boxMeets, gatherReach, groundUpdate, liquidsUpdate, rowsUpdate, type LocalFaces, type SceneUpdate } from './navScene'
+import { TileGatherer, adtGroundSpan, adtModelSpan, groupMeets, groupStarts, placedBoxes, typeIndex, type PlacedBox } from './navGeometry'
 import { NavLiquids } from './navLiquids'
 import { ADT_YARDS, detourSurface, navPoint, parseNavTile } from './navServer'
 import { ZERO_POINT } from '../../wow/format'
+import type { FrameView } from '../frameView'
 
 /** How far around the camera's target tiles are built (yd), and how far they are kept. */
 export const RANGE = 160
@@ -51,6 +39,8 @@ const MODEL_REACH = KEEP + 400
 const BUDGET_MS = 6
 /** How long the ground and the models must stay unchanged before the tiles are built again (ms). */
 const QUIET_MS = 400
+/** Collision fetches started in one task: 83 at once took 6 ms of the view's first frame (#865). */
+const FETCHES_PER_TASK = 8
 /** The drawn surface's lift over the ground (yd), against z-fighting. */
 const LIFT = 0.08
 /** How far from a clicked point the path test looks for the navmesh (yd). */
@@ -113,23 +103,24 @@ interface ServerNavTile {
 	data: RecastModule.UnsignedCharArray | null
 }
 
+/** What the walkable-ground view is built from (`NavPreview.update`). */
+export interface NavInput {
+	terrain: Terrain
+	objects: ObjectLayer
+	liquids: LiquidMap
+	/** The sea's level in yards, null for none. */
+	sea: number | null
+	/** Whether the server's settings for maps 0 and 1 apply. */
+	continent: boolean
+	/** The server's movement maps to show instead of the browser's own build, or null. */
+	server: ServerSource | null
+}
+
 /** Where the server's tiles come from: the open map's ID and its first client tile. */
 export interface ServerSource {
 	mapId: number
 	tileX: number
 	tileY: number
-}
-
-interface ModelCollision {
-	tris: Float32Array
-	groups: Uint32Array
-	liquid: ModelLiquid | null
-}
-
-interface Placed {
-	type: string
-	matrix: Float32Array
-	faces: PlacedCollision
 }
 
 /** What the path test found, for the status bar. */
@@ -159,13 +150,30 @@ export class NavPreview {
 	private continent = true
 	private tiles = new Map<number, NavTile>()
 	private queue: NavTile[] = []
-	/** Collision faces (and a WMO's liquids) by model type: null while loading or when the model has none. */
-	/** Each model type's collision faces (#515: a failure is warned, counted and retried; the Engine sets `onFail`). */
-	readonly collisions = new LoadCache<ModelCollision>('model collision', fetchCollision)
-	private placed = new Map<number, Placed>()
-	private placedList: PlacedCollision[] = []
+	/**
+	 * Each model type's collision faces and a WMO's liquids, null while loading or when the model has
+	 * none (#515: a failure is warned, counted and retried; the Engine sets `onFail`). At most
+	 * FETCHES_PER_TASK start in one task, the rest in tasks of their own (#865). Each type's groups'
+	 * boxes (typeIndex, #866) come with its faces from Go (#869), so indexing it costs no pass here.
+	 */
+	readonly collisions = new LoadCache<LocalFaces>('model collision', loadCollision, undefined, FETCHES_PER_TASK)
+	/**
+	 * The placed models (#849): their boxes, worked out here, and their faces, placed here only for a
+	 * main-thread gather. Kept while the view is off, so turning it on again works out only what moved.
+	 */
+	private placed = new PlacedModels((t) => this.collision(t))
+	/** Each model type's groups whose faces the workers of start `typesGen` hold (#849, #866): sent before the first job whose reach meets them. */
+	private sentGroups = new Map<string, Uint8Array>()
+	private typesGen = -1
+	private reach = [0, 0, 0, 0]
 	/** Each client tile's height span (adtHeightSpan) by tile, for the current build. */
 	private spans = new Map<number, [number, number]>()
+	/**
+	 * Each client tile's ground part of that span (adtGroundSpan), kept until a ground change meets the
+	 * tile (addGroundChange) or the liquids change (#868): only the models' part is worked out again
+	 * on each partial settle.
+	 */
+	private groundSpans = new Map<number, [number, number]>()
 	private deep = (gx: number, gz: number) => this.liquids.deep(gx, gz)
 	/** The inputs' versions: the liquids' and settings' part, the ground's (#620) and the models' (#509). */
 	private signature = ''
@@ -175,6 +183,9 @@ export class NavPreview {
 	private modelSignature = ''
 	/** The boxes (x0, z0, x1, z1) of the placements refreshModels added, moved or dropped, and of the ground that changed. */
 	private changed: number[] = []
+	/** The changes to send the workers' copy of the scene at this settle (#633), and the workers' start it was last sent whole to (-1 for none). */
+	private sceneUpdates: SceneUpdate[] = []
+	private synced = -1
 	/** Tiles built so far, for the probes. */
 	private builds = 0
 	private sea: number | null = null
@@ -250,12 +261,15 @@ export class NavPreview {
 	}
 
 	/**
-	 * Builds what the view needs around `focus` this frame, with the map's `liquids` and the sea at
-	 * `sea` yards (null for none). `continent` picks the server's settings for maps 0 and 1. A new
-	 * terrain or object layer (another tab) starts over. With `server` the tiles are the server's
-	 * movement maps for that map instead (#240), and a switch between the two starts over too.
+	 * Builds what the view needs around its target (`view.target`) this frame, from `input`'s ground,
+	 * models and liquids. A new terrain or object layer (another tab) starts over. With `input.server`
+	 * the tiles are the server's movement maps for that map instead (#240), and a switch between the
+	 * two starts over too.
 	 */
-	update(terrain: Terrain, objects: ObjectLayer, liquids: LiquidMap, sea: number | null, focus: THREE.Vector3, continent: boolean, now: number, server: ServerSource | null = null) {
+	update(view: Pick<FrameView, 'target' | 'now'>, input: NavInput) {
+		const { terrain, objects, liquids, sea, continent, server } = input
+		const focus = view.target
+		const now = view.now
 		if (!this.r) {
 			if (!this.loading) {
 				this.loading = true
@@ -280,7 +294,7 @@ export class NavPreview {
 		// The client's inner heights (#284) arriving rebuild the tiles, and the first build waits for them.
 		if (terrain.innerPending) return
 		const sig = `${liquids.version}|${sea}|${!!terrain.innerLift}`
-		const groundSig = `${terrain.heightVersion}|${terrain.holesVersion}`
+		const groundSig = `${terrain.heightEditVersion}|${terrain.holesVersion}`
 		const modelSig = `${objects.version}|${this.collisions.settled}`
 		if (sig !== this.signature || groundSig !== this.groundSignature || modelSig !== this.modelSignature) {
 			// A change to the models (#509) or the ground's heights and holes (#620) builds again only the
@@ -295,29 +309,47 @@ export class NavPreview {
 		this.liquidMap = liquids
 		this.sea = sea
 		// The first build doesn't wait for the models to settle.
-		if (this.dirty && (this.stamp === 0 || now - this.changedAt > QUIET_MS)) {
+		const settled = this.dirty && (this.stamp === 0 || now - this.changedAt > QUIET_MS)
+		if (settled) {
 			this.dirty = false
 			const full = this.full || this.stamp === 0
 			this.full = false
 			// A tile still out in a worker was gathered from the inputs before the change: its result is dropped.
 			for (const t of this.tiles.values()) t.job = 0
+			this.sceneUpdates.length = 0
 			this.refreshModels(focus)
 			if (full) {
 				this.liquids.reset(this.liquidMap, terrain, this.sea)
 				this.spans.clear()
+				this.groundSpans.clear()
 				terrain.takeGroundChange(this.groundRect)
 				this.stamp++
+				// The workers' copy is sent whole again (syncWorkers).
+				this.synced = -1
 			} else {
 				this.addGroundChange(terrain)
 				this.markChanged()
 			}
+			if (this.synced === navWorkerGeneration()) sendNavScene(this.sceneUpdates)
+			this.sceneUpdates.length = 0
 			this.focusTile.x = NaN
 		}
 		this.followFocus(focus)
-		// Wait for the models' faces, and for a change to settle, so no tile is built twice.
-		if (this.collisions.loading > 0 || this.dirty) return
-		// The workers build (#508) and the budget pays only for gathering; without them the builds run here.
+		// Wait for the models' faces, and for a change to settle, so no tile is built twice. The wait
+		// works out the queued client tiles' ground spans meanwhile, one a frame without a settle (#868).
+		if (this.collisions.loading > 0 || this.dirty) {
+			if (!settled && this.settings && this.queue.length) this.groundSpanFor(this.queue, true)
+			return
+		}
+		// The workers gather and build (#508, #633); without them it all runs here, within the budget.
 		const workers = navWorkersReady()
+		if (workers && this.synced !== navWorkerGeneration()) {
+			// The whole scene goes in a frame of its own, not after a settle's placing in the same one.
+			if (!settled) this.syncWorkers()
+			return
+		}
+		// A client tile's first ground span (about 2 ms cold at Northshire) takes a frame of its own, the builds the next.
+		if (this.queue.length && this.groundSpanFor(this.queue, false)) return
 		const t0 = performance.now()
 		while (this.queue.length && performance.now() - t0 < BUDGET_MS) {
 			if (workers && !navWorkerRoom()) break
@@ -325,15 +357,34 @@ export class NavPreview {
 		}
 	}
 
-	/** Frees the navmesh, the tiles and the path; the collision faces stay for next time. */
+	/**
+	 * Works out the ground span (adtGroundSpan) of the client tile of the queue's next tile (the last)
+	 * when it is missing, or with `any`, of the first queued tile's from the end whose is. Says whether
+	 * it worked one out.
+	 */
+	private groundSpanFor(queue: readonly NavTile[], any: boolean): boolean {
+		const per = Math.round(ADT_YARDS / this.settings!.tileYards)
+		const stop = any ? 0 : queue.length - 1
+		for (let i = queue.length - 1; i >= stop; i--) {
+			const ax = Math.floor(queue[i].tx / per)
+			const az = Math.floor(queue[i].tz / per)
+			const key = az * 64 + ax
+			if (this.groundSpans.has(key)) continue
+			this.groundSpans.set(key, adtGroundSpan(this.terrain!, ax, az, ADT_YARDS, this.deep, [0, 0]))
+			return true
+		}
+		return false
+	}
+
+	/** Frees the navmesh, the tiles, the placed faces and the path; the collision faces and the placements' boxes stay for next time. */
 	clear() {
 		this.reset()
 		stopNavWorkers()
 		this.terrain = null
 		this.objects = null
 		this.liquidMap = null
-		this.placed.clear()
-		this.placedList.length = 0
+		this.placed.dropFaces()
+		this.synced = -1
 		this.signature = ''
 		this.groundSignature = ''
 		this.modelSignature = ''
@@ -378,6 +429,7 @@ export class NavPreview {
 		this.server = null
 		this.queue.length = 0
 		this.spans.clear()
+		this.groundSpans.clear()
 		this.clearPath()
 		this.query?.destroy()
 		this.nav?.destroy()
@@ -410,21 +462,26 @@ export class NavPreview {
 			keep.add(o.id)
 			const old = this.placed.get(o.id)
 			if (old && old.type === o.type && sameMatrix(old.matrix, e)) continue
-			if (old) this.addChanged(old.faces)
-			const faces = placeFaces(local.tris, e, local.groups, local.liquid)
-			this.addChanged(faces)
-			this.placed.set(o.id, { type: o.type, matrix: new Float32Array(e), faces })
+			if (old) this.addChanged(old.box)
+			// Only the boxes: the faces are placed where a gather needs them (#849), and only the groups
+			// that may reach past the others are moved for the whole box (#866).
+			const boxes = placedBoxes(local.tris, typeIndex(local.tris, local.groups, local.liquid), e, local.liquid)
+			const p = { id: o.id, type: o.type, matrix: new Float64Array(e), groups: local.groups.length, box: boxes.box, groupBoxes: boxes.groups }
+			this.addChanged(p.box)
+			this.placed.set(p)
+			this.sceneUpdates.push({ kind: 'place', placement: p })
 		}
-		for (const [id, p] of this.placed) {
-			if (keep.has(id)) continue
-			this.addChanged(p.faces)
-			this.placed.delete(id)
+		const gone: number[] = []
+		for (const p of this.placed.values()) {
+			if (keep.has(p.id)) continue
+			this.addChanged(p.box)
+			gone.push(p.id)
+			this.sceneUpdates.push({ kind: 'drop', id: p.id })
 		}
-		this.placedList.length = 0
-		for (const p of this.placed.values()) this.placedList.push(p.faces)
+		for (const id of gone) this.placed.delete(id)
 	}
 
-	private addChanged(f: PlacedCollision) {
+	private addChanged(f: PlacedBox) {
 		this.changed.push(f.min[0], f.min[2], f.max[0], f.max[2])
 	}
 
@@ -449,8 +506,40 @@ export class NavPreview {
 			cz1 = Math.floor(cz1 / LIQUID_CELLS) * LIQUID_CELLS + LIQUID_CELLS - 1
 		}
 		this.liquids.forget(cx0, cz0, cx1, cz1)
+		this.forgetGroundSpans(terrain, cx0, cz0, cx1, cz1)
+		// The workers' copy takes the changed rows, and forgets the same chunks.
+		this.sceneUpdates.push(rowsUpdate(terrain, g.z0, g.z1), { kind: 'forget', gx0: cx0, gz0: cz0, gx1: cx1, gz1: cz1 })
 		const cs = terrain.cellSize
 		this.changed.push(cx0 * cs, cz0 * cs, (cx1 + 1) * cs, (cz1 + 1) * cs)
+	}
+
+	/**
+	 * Forgets the ground spans (adtGroundSpan) of the client tiles that read cells gx0..gx1, gz0..gz1
+	 * (inclusive): a tile's own cells and a cell's row of each neighbour's.
+	 */
+	private forgetGroundSpans(terrain: Terrain, gx0: number, gz0: number, gx1: number, gz1: number) {
+		if (this.groundSpans.size === 0) return
+		const per = Math.round(ADT_YARDS / terrain.cellSize)
+		for (const key of this.groundSpans.keys()) {
+			const ax = key % 64
+			const az = (key - ax) / 64
+			if (gx1 < ax * per - 1 || gx0 > (ax + 1) * per || gz1 < az * per - 1 || gz0 > (az + 1) * per) continue
+			this.groundSpans.delete(key)
+		}
+	}
+
+	/** Client tile (ax, az)'s height span (adtHeightSpan), its ground part kept in `groundSpans`. */
+	private heightSpan(ax: number, az: number): [number, number] {
+		const terrain = this.terrain!
+		const key = az * 64 + ax
+		let ground = this.groundSpans.get(key)
+		if (!ground) {
+			ground = adtGroundSpan(terrain, ax, az, ADT_YARDS, this.deep, [0, 0])
+			this.groundSpans.set(key, ground)
+		}
+		const side = Math.max(1, Math.round(terrain.size / Math.round(ADT_YARDS / terrain.cellSize)))
+		const out: [number, number] = [ground[0], ground[1]]
+		return adtModelSpan(this.placed.boxes(), side, ax, az, ADT_YARDS, out)
 	}
 
 	/**
@@ -468,7 +557,7 @@ export class NavPreview {
 		for (const [key, old] of this.spans) {
 			const ax = key % 64
 			const az = (key - ax) / 64
-			const span = adtHeightSpan(this.terrain!, this.placedList, ax, az, ADT_YARDS, this.deep, [0, 0])
+			const span = this.heightSpan(ax, az)
 			if (span[0] === old[0] && span[1] === old[1]) continue
 			this.spans.set(key, span)
 			moved.add(key)
@@ -495,7 +584,7 @@ export class NavPreview {
 	 * A model type's collision faces, their groups and its liquids, fetched on first ask (null until
 	 * they arrive, and after they failed: #515, warned, counted in `counts.failed` and retried after RETRY_MS).
 	 */
-	private collision(type: string): ModelCollision | null {
+	private collision(type: string): LocalFaces | null {
 		return this.collisions.get(type, type.slice(type.indexOf(':') + 1))
 	}
 
@@ -533,7 +622,63 @@ export class NavPreview {
 		this.queue.sort((a, b) => dist(b) - dist(a))
 	}
 
-	/** Gathers a tile's triangles and builds it, in a worker with `workers` (the result taken when it comes back). */
+	/**
+	 * Sends the workers the whole scene (#633) when they hold none of it yet: they started anew, or a
+	 * full rebuild started over. Changes since then go with each settle.
+	 */
+	private syncWorkers() {
+		const gen = navWorkerGeneration()
+		if (this.synced === gen) return
+		// Workers started anew hold no model types; those of a full rebuild keep theirs.
+		if (this.typesGen !== gen) {
+			this.sentGroups.clear()
+			this.typesGen = gen
+		}
+		sendNavScene([groundUpdate(this.terrain!), liquidsUpdate(this.liquidMap, this.sea), { kind: 'models', list: [...this.placed.values()] }])
+		this.synced = gen
+	}
+
+	/**
+	 * Sends the workers, ahead of a job gathering [x0, x1] × [z0, z1], the faces of the placed models'
+	 * groups its reach meets that they lack (#849, #866), with a type's group sizes and liquids the
+	 * first time; the groups of a type in a run go as a view of its faces, others copied together.
+	 */
+	private sendTypes(x0: number, z0: number, x1: number, z1: number) {
+		const r = gatherReach(this.terrain!.cellSize, x0, z0, x1, z1, this.reach)
+		let picked: Map<string, { first: boolean; parts: number[] }> | null = null
+		for (const p of this.placed.values()) {
+			if (!boxMeets(p.box, r[0], r[1], r[2], r[3])) continue
+			const local = this.collision(p.type)
+			if (!local) continue
+			let sent = this.sentGroups.get(p.type)
+			let pick = picked?.get(p.type)
+			if (!sent) {
+				sent = new Uint8Array(p.groups)
+				this.sentGroups.set(p.type, sent)
+				// The type goes even when no group meets, for its group sizes and liquids.
+				;(picked ??= new Map()).set(p.type, (pick = { first: true, parts: [] }))
+			}
+			for (let g = 0; g < p.groups; g++) {
+				if (sent[g] || !groupMeets(p.groupBoxes, g, r[0], r[1], r[2], r[3])) continue
+				sent[g] = 1
+				if (!pick) (picked ??= new Map()).set(p.type, (pick = { first: false, parts: [] }))
+				pick.parts.push(g)
+			}
+		}
+		if (!picked) return
+		const types: SceneUpdate[] = []
+		for (const [type, pick] of picked) {
+			const local = this.collision(type)!
+			const parts = Uint32Array.from(pick.parts).sort()
+			types.push({ kind: 'type', type, groups: local.groups, liquid: pick.first ? local.liquid : null, parts, tris: groupFaces(local, parts) })
+		}
+		sendNavScene(types)
+	}
+
+	/**
+	 * Builds a tile: with `workers` a worker gathers its triangles from its copy of the scene and builds
+	 * it (the result taken when it comes back); without, both run here.
+	 */
 	private buildTile(tile: NavTile, workers: boolean) {
 		const s = this.settings!
 		const border = s.borderSize * s.cs
@@ -541,24 +686,22 @@ export class NavPreview {
 		const z0 = tile.tz * s.tileYards - border
 		const x1 = (tile.tx + 1) * s.tileYards + border
 		const z1 = (tile.tz + 1) * s.tileYards + border
-		const input = this.gather.gather(this.terrain!, this.placedList, x0, z0, x1, z1, this.groundAt, this.liquids)
 		const per = Math.round(ADT_YARDS / s.tileYards)
 		const ax = Math.floor(tile.tx / per)
 		const az = Math.floor(tile.tz / per)
 		let span = this.spans.get(az * 64 + ax)
 		if (!span) {
-			span = adtHeightSpan(this.terrain!, this.placedList, ax, az, ADT_YARDS, this.deep, [0, 0])
+			span = this.heightSpan(ax, az)
 			this.spans.set(az * 64 + ax, span)
 		}
-		input.floorY = span[0]
-		input.ceilY = span[1]
 		if (workers) {
+			this.sendTypes(x0, z0, x1, z1)
 			const id = ++this.jobs
 			const key = tile.tz * 4096 + tile.tx
 			tile.job = id
 			// Dropped if the tile went, or a change since (update cancels the jobs out) made its inputs stale.
 			const live = () => tile.job === id && this.tiles.get(key) === tile
-			buildInWorker(tileJob(input, this.continent, tile.tx, tile.tz)).then(
+			buildInWorker({ continent: this.continent, tx: tile.tx, tz: tile.tz, x0, z0, x1, z1, floorY: span[0], ceilY: span[1] }).then(
 				(out) => {
 					if (!live()) return
 					tile.job = 0
@@ -573,6 +716,9 @@ export class NavPreview {
 			)
 			return
 		}
+		const input = this.gather.gather(this.terrain!, this.placed.forGather(this.terrain!, x0, z0, x1, z1), x0, z0, x1, z1, this.groundAt, this.liquids)
+		input.floorY = span[0]
+		input.ceilY = span[1]
 		this.builder ??= new TileBuilder(this.r!, s)
 		const built = this.builder.build(input, tile.tx, tile.tz)
 		this.takeTile(tile, built?.data ?? null, built)
@@ -840,6 +986,30 @@ export class NavPreview {
 	}
 }
 
+/** A model type's collision faces, indexed by the groups' boxes that come with them (typeIndex, #866, #869). */
+async function loadCollision(path: string): Promise<LocalFaces> {
+	const c = await fetchCollision(path)
+	typeIndex(c.tris, c.groups, c.liquid, c)
+	return c
+}
+
+/** The faces of `local`'s groups `parts` (ascending), one after another: a view where they run on, a copy elsewhere. */
+function groupFaces(local: LocalFaces, parts: Uint32Array): Float32Array {
+	const starts = groupStarts(local.groups)
+	const n = parts.length
+	if (n === 0) return new Float32Array(0)
+	if (parts[n - 1] - parts[0] === n - 1) return local.tris.subarray(starts[parts[0]] * 9, starts[parts[n - 1] + 1] * 9)
+	let size = 0
+	for (const g of parts) size += starts[g + 1] - starts[g]
+	const out = new Float32Array(size * 9)
+	let at = 0
+	for (const g of parts) {
+		out.set(local.tris.subarray(starts[g] * 9, starts[g + 1] * 9), at)
+		at += (starts[g + 1] - starts[g]) * 9
+	}
+	return out
+}
+
 function sameSource(a: ServerSource | null, b: ServerSource | null): boolean {
 	if (!a || !b) return a === b
 	return a.mapId === b.mapId && a.tileX === b.tileX && a.tileY === b.tileY
@@ -857,7 +1027,7 @@ function tileDistance(ax: number, ay: number, x: number, z: number): number {
 	return Math.hypot(dx, dz)
 }
 
-function sameMatrix(a: Float32Array, b: ArrayLike<number>): boolean {
+function sameMatrix(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
 	for (let i = 0; i < 16; i++) if (Math.abs(a[i] - b[i]) > 1e-4) return false
 	return true
 }

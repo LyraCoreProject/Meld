@@ -58,21 +58,19 @@ func slotPaints(slot, region int) bool {
 // robed says the chest or the legs worn show a robe's skirt (their display's third geoset group).
 func (m *modelTables) robed(worn [wearSlots]int) bool {
 	for _, slot := range []int{wearChest, wearLegs} {
-		if worn[slot] >= 0 && m.itemDisplay.u32(worn[slot], 8) > 0 {
+		if worn[slot] >= 0 && m.itemDisplay.u32(worn[slot], m.itemDisplay.at("Geoset", 2)) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// bodyLayers are the layers painted over the skin of the CreatureDisplayInfoExtra row er's
-// character in worn: its face (CharSections section 1, by face and skin colour), underwear (4, by
+// bodyLayers are the layers painted over the skin of a character of look cl in worn: its face (CharSections section 1, by face and skin colour), underwear (4, by
 // skin colour), facial hair (2, by style and hair colour) and scalp (3, the hair style's second and
 // third textures), then the worn items' body textures by slotLayers.
-func (m *modelTables) bodyLayers(er int, worn [wearSlots]int) []wow.SkinLayer {
-	x := m.creatureExtra
-	race, sex := x.u32(er, 1), x.u32(er, 2)
-	skin, face, hairStyle, hairColor, facial := x.u32(er, 3), x.u32(er, 4), x.u32(er, 5), x.u32(er, 6), x.u32(er, 7)
+func (m *modelTables) bodyLayers(cl charLook, worn [wearSlots]int) []wow.SkinLayer {
+	race, sex := cl.race, cl.sex
+	skin, face, hairStyle, hairColor, facial := cl.skin, cl.face, cl.hairStyle, cl.hairColor, cl.facial
 	var out []wow.SkinLayer
 	add := func(region int, path string) {
 		if path != "" {
@@ -81,17 +79,17 @@ func (m *modelTables) bodyLayers(er int, worn [wearSlots]int) []wow.SkinLayer {
 	}
 	for _, s := range []struct {
 		section, variation, color uint32
-		first                     int
+		first                     int // the first of the section's textures
 		regions                   []int
 	}{
-		{1, face, skin, 6, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
-		{4, 0, skin, 6, []int{wow.RegionLegUpper, wow.RegionTorsoUpper}},
-		{2, facial, hairColor, 6, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
-		{3, hairStyle, hairColor, 7, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
+		{1, face, skin, 0, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
+		{4, 0, skin, 0, []int{wow.RegionLegUpper, wow.RegionTorsoUpper}},
+		{2, facial, hairColor, 0, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
+		{3, hairStyle, hairColor, 1, []int{wow.RegionFaceLower, wow.RegionFaceUpper}},
 	} {
 		if row, ok := m.section(race, sex, s.section, s.variation, s.color); ok {
 			for i, region := range s.regions {
-				add(region, m.sections.str(row, s.first+i))
+				add(region, m.sections.str(row, m.sections.at("Texture", s.first+i)))
 			}
 		}
 	}
@@ -104,7 +102,7 @@ func (m *modelTables) bodyLayers(er int, worn [wearSlots]int) []wow.SkinLayer {
 	}
 	layer := func(slot int) int {
 		// Gloves without a cuff of their own go under a robe's sleeves.
-		if slot == wearGloves && m.robed(worn) && m.itemDisplay.u32(worn[slot], 6) == 0 {
+		if slot == wearGloves && m.robed(worn) && m.itemDisplay.u32(worn[slot], m.itemDisplay.at("Geoset", 0)) == 0 {
 			return slotLayers[wearChest] - 1
 		}
 		return slotLayers[slot]
@@ -114,10 +112,11 @@ func (m *modelTables) bodyLayers(er int, worn [wearSlots]int) []wow.SkinLayer {
 	for _, slot := range slots {
 		row := worn[slot]
 		for i, b := range bodyTextureRegions {
-			if 14+i >= m.itemDisplay.fields || !slotPaints(slot, b.region) {
+			f := m.itemDisplay.at("Texture", i)
+			if f >= m.itemDisplay.fields || !slotPaints(slot, b.region) {
 				continue
 			}
-			add(b.region, m.componentTexture(b.dir, m.itemDisplay.str(row, 14+i), female))
+			add(b.region, m.componentTexture(b.dir, m.itemDisplay.str(row, f), female))
 		}
 	}
 	return out
