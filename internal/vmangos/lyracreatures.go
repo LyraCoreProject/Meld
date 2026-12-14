@@ -17,11 +17,14 @@ type lyraCreatureUpdate struct {
 	Fields lyraCreatureFields `json:"fields"`
 }
 type lyraCreatureEdit struct {
-	Create   *lyraCreatureCreate    `json:"createCreature,omitempty"`
-	Update   *lyraCreatureUpdate    `json:"updateCreature,omitempty"`
-	Displays *lyraCreatureDisplays  `json:"setCreatureDisplays,omitempty"`
-	Spells   *lyraCreatureSpellList `json:"setCreatureSpells,omitempty"`
-	Cast     *lyraCreatureCast      `json:"setCreatureCast,omitempty"`
+	Death      *lyraLootList          `json:"setCreatureLoot,omitempty"`
+	Pickpocket *lyraLootList          `json:"setPickpocketLoot,omitempty"`
+	Skinning   *lyraLootList          `json:"setSkinningLoot,omitempty"`
+	Create     *lyraCreatureCreate    `json:"createCreature,omitempty"`
+	Update     *lyraCreatureUpdate    `json:"updateCreature,omitempty"`
+	Displays   *lyraCreatureDisplays  `json:"setCreatureDisplays,omitempty"`
+	Spells     *lyraCreatureSpellList `json:"setCreatureSpells,omitempty"`
+	Cast       *lyraCreatureCast      `json:"setCreatureCast,omitempty"`
 }
 
 func readLyraCreature(realm *lyracore.Realm, entry int) (lyraCreatureFields, error) {
@@ -61,6 +64,11 @@ func applyLyraCreatureEdits(realm *lyracore.Realm, edits []lyraCreatureEdit, res
 	total := 0
 	for _, e := range edits {
 		n := 0
+		for _, list := range []*lyraLootList{e.Death, e.Pickpocket, e.Skinning} {
+			if list != nil {
+				n += len(list.Rows)
+			}
+		}
 		if e.Displays != nil {
 			n += len(e.Displays.Displays)
 		}

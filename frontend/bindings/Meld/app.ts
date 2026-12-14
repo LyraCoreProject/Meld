@@ -1763,6 +1763,13 @@ export function ReadItemTemplate(entry: number): $CancellablePromise<vmangos$0.T
 }
 
 /**
+ * ReadLootConditions reads one realm drop list by creature entry or shared skinning ID.
+ */
+export function ReadLootConditions(kind: string, key: number): $CancellablePromise<vmangos$0.LootCondition[] | null> {
+    return $Call.ByID(691576433, kind, key);
+}
+
+/**
  * ReadObject reads a game object template's row (its newest patch) for the game object editor.
  */
 export function ReadObject(entry: number): $CancellablePromise<vmangos$0.TemplateRecord> {
@@ -2162,6 +2169,13 @@ export function SaveLift(edit: vmangos$0.LiftEdit): $CancellablePromise<$models.
  */
 export function SaveLights(edit: vmangos$0.LightsEdit): $CancellablePromise<string> {
     return $Call.ByID(4081380309, edit);
+}
+
+/**
+ * SaveLootConditions changes conditions on the existing rows of a realm drop list.
+ */
+export function SaveLootConditions(kind: string, key: number, rows: vmangos$0.LootCondition[] | null): $CancellablePromise<$models.TemplateSaved> {
+    return $Call.ByID(1414060948, kind, key, rows);
 }
 
 /**

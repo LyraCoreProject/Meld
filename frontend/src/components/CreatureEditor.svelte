@@ -21,6 +21,7 @@
 	import EditorFrame from './EditorFrame.svelte'
 	import MessagesTab from './MessagesTab.svelte'
 	import QuestsTab from './QuestsTab.svelte'
+	import LootConditionsTab from './LootConditionsTab.svelte'
 	import ShopTab from './ShopTab.svelte'
 	import SpawnFields from './SpawnFields.svelte'
 	import SpellsTab from './SpellsTab.svelte'
@@ -39,7 +40,7 @@
 	let { onunsaved }: { onunsaved?: (unsaved: boolean) => void } = $props()
 	const map = mapActions()
 
-	type Tab = 'spawn' | CreatureFieldTab | 'looks' | 'spells' | 'shop' | 'quests' | 'messages'
+	type Tab = 'spawn' | CreatureFieldTab | 'looks' | 'spells' | 'shop' | 'conditions' | 'quests' | 'messages'
 
 	const target = $derived(ui.creatureEditor)
 	/** The spawn the editor was opened from, as the panel's copy of it; null once another is selected. */
@@ -47,13 +48,15 @@
 
 	let tab = $state<Tab>('creature')
 
-	/** Unsaved edits in the Spells, Shop, Quests and Messages tabs, which have their own Save. */
+	/** Unsaved edits in the Spells, Shop, Loot, Quests and Messages tabs, which have their own Save. */
 	let spellsDirty = $state(false)
+	let lootDirty = $state(false)
 	let shopDirty = $state(false)
 	let questsDirty = $state(false)
 	let messagesDirty = $state(false)
-	const tabsDirty = $derived(spellsDirty || shopDirty || questsDirty || messagesDirty)
+	const tabsDirty = $derived(spellsDirty || shopDirty || lootDirty || questsDirty || messagesDirty)
 	let spellsTab = $state<SpellsTab | null>(null)
+	let lootTab = $state<LootConditionsTab | null>(null)
 	let shopTab = $state<ShopTab | null>(null)
 	let questsTab = $state<QuestsTab | null>(null)
 	let messagesTab = $state<MessagesTab | null>(null)
@@ -69,6 +72,7 @@
 			tab = t.key ? 'spawn' : 'creature'
 			spellsDirty = false
 			shopDirty = false
+			lootDirty = false
 			questsDirty = false
 			messagesDirty = false
 			copying = false
@@ -76,6 +80,7 @@
 		// The tabs read their rows again, so a switch that keeps them mounted (another spawn of the same creature) shows no stale edits.
 		ondiscard: () => {
 			if (spellsDirty) spellsTab?.revert()
+			if (lootDirty) lootTab?.revert()
 			if (shopDirty) shopTab?.revert()
 			if (questsDirty) questsTab?.revert()
 			if (messagesDirty) messagesTab?.revert()
@@ -186,6 +191,7 @@
 		[
 			changeCount ? `${changeCount} unsaved ${changeCount === 1 ? 'change' : 'changes'} to the creature` : '',
 			spellsDirty ? 'unsaved changes to the spells' : '',
+			lootDirty ? 'unsaved changes to loot conditions' : '',
 			shopDirty ? 'unsaved changes to the shop' : '',
 			questsDirty ? 'unsaved changes to the quests' : '',
 			messagesDirty ? 'unsaved changes to the messages' : '',
@@ -439,6 +445,7 @@
 						<button class:on={tab === 'looks'} onclick={() => (tab = 'looks')}>Looks</button>
 						<button class:on={tab === 'spells'} onclick={() => (tab = 'spells')}>Spells</button>
 						<button class:on={tab === 'shop'} onclick={() => (tab = 'shop')}>Shop</button>
+						{#if realm}<button class:on={tab === 'conditions'} onclick={() => (tab = 'conditions')}>Loot</button>{/if}
 						<button class:on={tab === 'quests'} onclick={() => (tab = 'quests')}>Quests</button>
 						<button class:on={tab === 'messages'} onclick={() => (tab = 'messages')}>Messages</button>
 					{/if}
@@ -448,8 +455,8 @@
 					{#if tab === 'spawn' && spawn}
 						<SpawnFields s={spawn} {realm} onswitch={switchTo} />
 						<p class="dim hint">Changes to this spawn are undo steps and are saved with the region's spawns (File › Save Spawns to Database…). Edit the path in the world: close the editor, then Edit path.</p>
-					{:else if tab === 'spells' || tab === 'shop' || tab === 'quests' || tab === 'messages'}
-						<!-- The Spells, Shop, Quests and Messages tabs stay mounted below, so their unsaved edits survive a tab switch. -->
+					{:else if tab === 'spells' || tab === 'shop' || tab === 'conditions' || tab === 'quests' || tab === 'messages'}
+						<!-- The Spells, Shop, Loot, Quests and Messages tabs stay mounted below, so their unsaved edits survive a tab switch. -->
 					{:else if tab === 'looks' && record && !columnKind.has('display_id1')}
 						<p>More than four displays are not editable in Meld.</p>
 					{:else if tab === 'looks' && record}
@@ -479,6 +486,11 @@
 						<div class="fill" hidden={tab !== 'spells'}>
 							<SpellsTab {realm} bind:this={spellsTab} entry={record.entry} onsaved={spellsSaved} bind:dirty={spellsDirty} />
 						</div>
+						{#if realm}
+							<div hidden={tab !== 'conditions'}>
+								<LootConditionsTab bind:this={lootTab} entry={record.entry} skin={Number(ed.saved.skinning_loot_id) || 0} bind:dirty={lootDirty} />
+							</div>
+						{/if}
 						<div hidden={tab !== 'shop'}>
 							<ShopTab {realm} bind:this={shopTab} entry={record.entry} npcFlags={Number(values.npc_flags) || 0} onvendorflag={() => (values.npc_flags = withBit(values.npc_flags ?? '0', 0x4, true))} bind:dirty={shopDirty} />
 						</div>

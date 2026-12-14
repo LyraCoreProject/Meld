@@ -99,6 +99,7 @@ export type {
     LockInfo,
     LockPart,
     LookResult,
+    LootCondition,
     LootItem,
     LootUser,
     MapEntry,

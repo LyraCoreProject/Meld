@@ -1552,6 +1552,20 @@ export interface LookResult {
 }
 
 /**
+ * LootCondition identifies a single drop even when item and group repeat.
+ * Keep the u64 row ID out of JavaScript numbers.
+ */
+export interface LootCondition {
+    "id": string;
+    "item": number;
+    "group": number;
+    "chance": number;
+    "quest": boolean;
+    "condition": number;
+    "equal": boolean;
+}
+
+/**
  * LootItem is one row of a loot list. Chance is ChanceOrQuestChance: a percentage, negative for an
  * item that drops only for a player on a quest that needs it; in a group (Group above 0) one item
  * of the group drops, those with chance 0 sharing what the others leave. MinCount is mincountOrRef:

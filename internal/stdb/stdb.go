@@ -251,6 +251,17 @@ func (r *Row) fail(name string, err error) {
 	}
 }
 
+// Bool is the named column as a boolean.
+func (r *Row) Bool(name string) bool {
+	v, ok := r.val(name)
+	if !ok {
+		return false
+	}
+	b, err := Bool(v)
+	r.fail(name, err)
+	return b
+}
+
 // Uint is the named column as an unsigned integer.
 func (r *Row) Uint(name string) uint64 {
 	v, ok := r.val(name)

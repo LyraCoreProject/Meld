@@ -179,7 +179,7 @@ func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 				t.Errorf("variant: %s", b)
 			}
 			for k, payload := range edit {
-				if k == "setVendorOffers" {
+				if k == "setConditionalVendorOffers" {
 					continue
 				}
 				var p struct {
@@ -205,7 +205,7 @@ func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 		t.Fatalf("save: %+v %v", res, err)
 	}
 	res, err = SaveLyraVendor(realm, 620, []VendorItem{{Item: 25, MaxCount: 3, IncrTime: 60}, {Item: 5200500, ItemFlags: 1, Condition: 2}})
-	if err != nil || len(res.Skipped) != 3 || !res.Live {
+	if err != nil || len(res.Skipped) != 2 || !res.Live || !strings.Contains(res.SQL, `"condition_id":0`) {
 		t.Fatalf("vendor: %+v %v", res, err)
 	}
 	if _, err := SaveLyraVendor(realm, 620, nil); err != nil {
@@ -222,7 +222,7 @@ func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 	if calls[1][0].Update.Entry != 5200500 || calls[1][0].Update.Fields != want {
 		t.Errorf("update lost fresh fields: %+v", calls[1])
 	}
-	if !reflect.DeepEqual(calls[2][0].Vendor, &lyraVendorOffers{CreatureEntry: 620, Offers: []lyraVendorOffer{{ItemEntry: 25, MaxCount: 3}, {ItemEntry: 5200500}}}) {
+	if !reflect.DeepEqual(calls[2][0].Vendor, &lyraVendorOffers{CreatureEntry: 620, Offers: []lyraVendorOffer{{ItemEntry: 25, MaxCount: 3}, {ItemEntry: 5200500, ConditionID: 2}}}) {
 		t.Errorf("vendor body: %+v", calls[2])
 	}
 	if calls[3][0].Vendor.Offers == nil || len(calls[3][0].Vendor.Offers) != 0 {
@@ -275,7 +275,7 @@ func TestLyraItemReadsCopiesAndUsualValues(t *testing.T) {
 		}
 		switch {
 		case strings.Contains(q, "game_npc_vendor"):
-			writeLyraTable(t, w, stdb.Table{Columns: []string{"id", "creature_entry", "item_entry", "slot", "max_count"}, Rows: [][]json.RawMessage{{json.RawMessage("9"), json.RawMessage("620"), json.RawMessage("26"), json.RawMessage("1"), json.RawMessage("3")}, {json.RawMessage("8"), json.RawMessage("620"), json.RawMessage("25"), json.RawMessage("0"), json.RawMessage("0")}}})
+			writeLyraTable(t, w, stdb.Table{Columns: []string{"id", "creature_entry", "item_entry", "slot", "max_count", "condition_id"}, Rows: [][]json.RawMessage{{json.RawMessage("9"), json.RawMessage("620"), json.RawMessage("26"), json.RawMessage("1"), json.RawMessage("3"), json.RawMessage("7")}, {json.RawMessage("8"), json.RawMessage("620"), json.RawMessage("25"), json.RawMessage("0"), json.RawMessage("0"), json.RawMessage("0")}}})
 		case strings.Contains(q, "entry >= 5200500"):
 			writeLyraTable(t, w, itemTableForTest(t, 5200500, base))
 		case strings.HasSuffix(q, " WHERE entry = 25"):
@@ -299,7 +299,7 @@ func TestLyraItemReadsCopiesAndUsualValues(t *testing.T) {
 		t.Fatalf("kinds: %+v %v", kinds, err)
 	}
 	vendor, err := ReadLyraVendor(realm, 620)
-	if err != nil || len(vendor.Items) != 2 || vendor.Items[0].Item != 25 || vendor.Items[1].Item != 26 || vendor.Items[1].MaxCount != 3 || vendor.Items[1].Name != "Other blade" {
+	if err != nil || len(vendor.Items) != 2 || vendor.Items[0].Item != 25 || vendor.Items[1].Item != 26 || vendor.Items[1].Condition != 7 || vendor.Items[1].MaxCount != 3 || vendor.Items[1].Name != "Other blade" {
 		t.Fatalf("vendor: %+v %v", vendor, err)
 	}
 	if _, err := CreateLyraItem(realm, 25, "Copy"); err != nil {

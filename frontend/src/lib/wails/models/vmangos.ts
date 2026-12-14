@@ -100,6 +100,7 @@ export type LoadingScreenSpec = V2<M.LoadingScreenSpec>
 export type LockInfo = V2<M.LockInfo>
 export type LockPart = V2<M.LockPart>
 export type LookResult = V2<M.LookResult>
+export type LootCondition = V2<M.LootCondition>
 export type LootItem = V2<M.LootItem>
 export type LootUser = V2<M.LootUser>
 export type MapEntry = V2<M.MapEntry>
