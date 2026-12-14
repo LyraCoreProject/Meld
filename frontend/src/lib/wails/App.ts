@@ -244,6 +244,7 @@ export const ReadImageFile: Call<AppApi['ReadImageFile']> = (...a) => api().Read
 export const ReadInventory: Call<AppApi['ReadInventory']> = (...a) => api().ReadInventory(...a) as never
 export const ReadItem: NonNullCall<AppApi['ReadItem']> = (...a) => api().ReadItem(...a) as never
 export const ReadItemTemplate: Call<AppApi['ReadItemTemplate']> = (...a) => api().ReadItemTemplate(...a) as never
+export const ReadLootConditions: NonNullCall<AppApi['ReadLootConditions']> = (...a) => api().ReadLootConditions(...a) as never
 export const ReadObject: Call<AppApi['ReadObject']> = (...a) => api().ReadObject(...a) as never
 export const ReadObjectLoot: Call<AppApi['ReadObjectLoot']> = (...a) => api().ReadObjectLoot(...a) as never
 export const ReadObjectPages: Call<AppApi['ReadObjectPages']> = (...a) => api().ReadObjectPages(...a) as never
@@ -294,6 +295,7 @@ export const SaveInventory: Call<AppApi['SaveInventory']> = (...a) => api().Save
 export const SaveItem: Call<AppApi['SaveItem']> = (...a) => api().SaveItem(...a) as never
 export const SaveLift: Call<AppApi['SaveLift']> = (...a) => api().SaveLift(...a) as never
 export const SaveLights: Call<AppApi['SaveLights']> = (...a) => api().SaveLights(...a) as never
+export const SaveLootConditions: Call<AppApi['SaveLootConditions']> = (...a) => api().SaveLootConditions(...a) as never
 export const SaveMap: Call<AppApi['SaveMap']> = (...a) => api().SaveMap(...a) as never
 export const SaveMapDialog: Call<AppApi['SaveMapDialog']> = (...a) => api().SaveMapDialog(...a) as never
 export const SaveMapParts: Call<AppApi['SaveMapParts']> = (...a) => api().SaveMapParts(...a) as never

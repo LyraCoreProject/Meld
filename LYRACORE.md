@@ -98,8 +98,9 @@ or damage components 2 through 5. It also hides `description`, `material`, `dura
 `required_city_rank`, `area_bound`, `map_bound`, `extra_flags`, `lock_id`, `page_language`,
 `page_material`, `min_money_loot`, `max_money_loot`, `wrapped_gift`, `set_id` and `disenchant_id`.
 Any other column without an editor tag or a supported stat pair is also reported as not written
-if submitted. Vendor `incrtime`, `itemflags` and `condition_id` have no realm equivalent. The Shop
-tab disables restock time, and the binding reports nonzero extras as not written.
+if submitted. Vendor `incrtime` and `itemflags` have no realm equivalent. The Shop
+tab sends each offer’s condition through `setConditionalVendorOffers`. Enter zero to clear it.
+The same item can appear under different conditions.
 
 New items copy all fields of a base item or use common junk defaults, including stack and buy count
 1 and unrestricted playable masks. New items of a kind take the supported usual values and median
@@ -136,7 +137,7 @@ unchanged. HTTP 530 becomes `TemplateSaved.refused`; other HTTP failures remain 
 | `faction`, `type`, `pet_family` | `faction_template`, `creature_type`, `creature_family` |
 | `base_attack_time` | `base_attack_time_ms` |
 | `gold_min`, `gold_max` | `money_min`, `money_max` |
-| `skinning_loot_id` | `skin_loot_id`, a shared list reference; no loot editor |
+| `skinning_loot_id` | `skin_loot_id`, a shared list reference |
 | `health_min`, `health_max` | `health`, `max_level_health`, final endpoint values |
 | `damage_min`, `damage_max`, `armor` | Same names, final values at minimum level |
 | `display_id1..4` | Ordered display rows, by row id; first row supplies the template fallback |
@@ -189,7 +190,9 @@ scale 1 and attack time 2000 ms. The realm checks that the faction exists. It al
 5,200,500 through 5,999,999. Meld reads the highest entry in that range, with the same concurrent
 creation limitation as items. A copy then copies displays and spells in a second transaction;
 failure reports the already-created entry. Death and pickpocket loot are not copied. Skinning
-keeps its shared list reference. There is no creature loot editor and no delete operation.
+keeps its shared list reference. The Loot tab edits conditions on death, pickpocket and shared skinning rows.
+Zero clears a condition. Lists with equal chances are read-only because the replacement API
+would reset their distribution. There is no creature delete operation.
 
 Successful writes clear the Go creature-list and display caches. Template saves and creation
 invalidate the frontend creature lists and display picker; template saves retain WDB pruning.
@@ -348,4 +351,4 @@ The final live test passed. No production realm was used.
 Manual checks still needed: edit and save a creature through Wails, see its model and scale in
 Meld and the 1.12.1 client, confirm WDB pruning after an actual game exit, and confirm that the
 realm's respawn and client query refresh are visible. Also check that realm Messages and Quests
-show their short unsupported state and equipment controls stay hidden. This slice adds no loot UI.
+show their short unsupported state and equipment controls stay hidden.

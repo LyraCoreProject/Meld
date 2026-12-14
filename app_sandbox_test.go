@@ -38,6 +38,7 @@ func TestSandboxRefusesWorldDatabaseWrites(t *testing.T) {
 		"SaveQuest":           func() error { _, err := a.SaveQuest(-1, 0, nil); return err },
 		"SaveQuestGivers":     func() error { _, err := a.SaveQuestGivers(-1, vmangos.QuestGivers{}, nil); return err },
 		"SaveVendor":          func() error { _, err := a.SaveVendor(-1, nil); return err },
+		"SaveLootConditions":  func() error { _, err := a.SaveLootConditions("Death", 1, nil); return err },
 		"CreateCreature":      func() error { _, err := a.CreateCreature(0, "Probe"); return err },
 		"CreateItem":          func() error { _, err := a.CreateItem(0, "Probe"); return err },
 		"CreateItemOfKind":    func() error { _, err := a.CreateItemOfKind(0, 0, 0, "Probe"); return err },

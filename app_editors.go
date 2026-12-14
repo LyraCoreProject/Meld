@@ -968,3 +968,33 @@ func (a *App) ListObjectDisplays() ([]vmangos.DisplayEntry, error) {
 	}
 	return vmangos.ListObjectDisplays(server, dataDir)
 }
+
+// ReadLootConditions reads one realm drop list by creature entry or shared skinning ID.
+func (a *App) ReadLootConditions(kind string, key uint32) ([]vmangos.LootCondition, error) {
+	realm, err := a.lyraRealm()
+	if err != nil {
+		return nil, err
+	}
+	if realm == nil {
+		return nil, errors.New("loot conditions require a LyraCore realm")
+	}
+	return vmangos.ReadLyraLootConditions(realm, kind, key)
+}
+
+// SaveLootConditions changes conditions on the existing rows of a realm drop list.
+func (a *App) SaveLootConditions(kind string, key uint32, rows []vmangos.LootCondition) (TemplateSaved, error) {
+	if a.sandboxed() {
+		return TemplateSaved{}, errSandboxed
+	}
+	realm, err := a.lyraRealm()
+	if err != nil {
+		return TemplateSaved{}, err
+	}
+	if realm == nil {
+		return TemplateSaved{}, errors.New("loot conditions require a LyraCore realm")
+	}
+	res, err := vmangos.SaveLyraLootConditions(realm, kind, key, rows)
+	saved, err := templateSaved(res.SQL, err)
+	saved.Live = res.Live
+	return saved, err
+}

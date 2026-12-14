@@ -75,7 +75,7 @@
 	$effect(() => search.set(query.trim() || null))
 
 	function add(r: vmangos.ItemRef) {
-		if (rows.rows.some((i) => i.item === r.entry)) {
+		if (rows.rows.some((i) => i.item === r.entry && (!realm || i.condition === 0))) {
 			setStatus(`${r.name} is already in the shop.`, 4000)
 			return
 		}
@@ -104,16 +104,24 @@
 	{:else}
 		<table>
 			<thead>
-				<tr><th>Item</th><th title="How many it has in stock; 0 is unlimited">Stock</th><th title="Seconds before a sold-out stock comes back">Restock (s)</th><th></th></tr>
+				<tr
+					><th>Item</th><th title="How many it has in stock; 0 is unlimited">Stock</th>{#if realm}<th title="Enter 0 to clear the condition">Condition ID</th>{:else}<th title="Seconds before a sold-out stock comes back"
+							>Restock (s)</th
+						>{/if}<th></th></tr
+				>
 			</thead>
 			<tbody>
-				{#each rows.rows as it, i (it.item)}
+				{#each rows.rows as it, i (it)}
 					<tr>
 						<td class="item" use:idMenu={{ ids: [idOf('item', it.item)], name: it.name }} {...hoverItem(it.item, it.displayId)}
 							><ItemIcon displayId={it.displayId} /> <span style:color={QUALITY[it.quality] ?? QUALITY[1]}>{it.name || '(unknown item)'}</span> <span class="dim">{it.item}</span></td
 						>
 						<td><input type="number" min="0" max={realm ? 4294967295 : 255} value={it.maxCount} oninput={(e) => (it.maxCount = num(e.currentTarget.value, realm ? 4294967295 : 255))} /></td>
-						<td><input type="number" min="0" value={it.incrTime} disabled={realm || it.maxCount === 0} oninput={(e) => (it.incrTime = num(e.currentTarget.value, 4294967295))} /></td>
+						{#if realm}
+							<td><input type="number" min="0" max="4294967295" value={it.condition} oninput={(e) => (it.condition = num(e.currentTarget.value, 4294967295))} /></td>
+						{:else}
+							<td><input type="number" min="0" value={it.incrTime} disabled={it.maxCount === 0} oninput={(e) => (it.incrTime = num(e.currentTarget.value, 4294967295))} /></td>
+						{/if}
 						<td class="row-actions">
 							<button title="Move up" disabled={i === 0} onclick={() => (rows.rows = moveRow(rows.rows, i, -1))}>↑</button>
 							<button title="Move down" disabled={i === rows.rows.length - 1} onclick={() => (rows.rows = moveRow(rows.rows, i, 1))}>↓</button>
@@ -132,7 +140,7 @@
 		<ul class="results">
 			{#each results as r (r.entry)}
 				<li>
-					<button disabled={rows.rows.some((i) => i.item === r.entry)} onclick={() => add(r)} use:idMenu={{ ids: [idOf('item', r.entry)], name: r.name }} {...hoverItem(r.entry, r.displayId)}>
+					<button disabled={rows.rows.some((i) => i.item === r.entry && (!realm || i.condition === 0))} onclick={() => add(r)} use:idMenu={{ ids: [idOf('item', r.entry)], name: r.name }} {...hoverItem(r.entry, r.displayId)}>
 						<ItemIcon displayId={r.displayId} /> <span style:color={QUALITY[r.quality] ?? QUALITY[1]}>{r.name}</span> <span class="dim">{r.entry}</span>
 					</button>
 				</li>

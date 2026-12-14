@@ -21,8 +21,9 @@ type lyraItemUpdate struct {
 	Fields lyraItemFields `json:"fields"`
 }
 type lyraVendorOffer struct {
-	ItemEntry uint32 `json:"item_entry"`
-	MaxCount  uint32 `json:"max_count"`
+	ItemEntry   uint32 `json:"item_entry"`
+	MaxCount    uint32 `json:"max_count"`
+	ConditionID uint32 `json:"condition_id"`
 }
 type lyraVendorOffers struct {
 	CreatureEntry uint32            `json:"creature_entry"`
@@ -31,7 +32,7 @@ type lyraVendorOffers struct {
 type lyraItemEdit struct {
 	Create *lyraItemCreate   `json:"createItem,omitempty"`
 	Update *lyraItemUpdate   `json:"updateItem,omitempty"`
-	Vendor *lyraVendorOffers `json:"setVendorOffers,omitempty"`
+	Vendor *lyraVendorOffers `json:"setConditionalVendorOffers,omitempty"`
 }
 
 func readLyraItems(realm *lyracore.Realm, where string) ([]lyraItemRow, error) {
@@ -283,7 +284,7 @@ func ReadLyraVendor(realm *lyracore.Realm, entry int) (Vendor, error) {
 	err = t.Each(func(r *stdb.Row) error {
 		item := r.Uint("item_entry")
 		ids[item] = true
-		offers = append(offers, offer{slot: r.Uint("slot"), id: r.Uint("id"), item: VendorItem{Item: int(item), MaxCount: int(r.Uint("max_count"))}})
+		offers = append(offers, offer{slot: r.Uint("slot"), id: r.Uint("id"), item: VendorItem{Item: int(item), MaxCount: int(r.Uint("max_count")), Condition: int(r.Uint("condition_id"))}})
 		return nil
 	})
 	if err != nil {
@@ -320,14 +321,14 @@ func lyraVendorEdit(entry int, items []VendorItem) (lyraItemEdit, []string, erro
 	v := &lyraVendorOffers{CreatureEntry: uint32(entry), Offers: []lyraVendorOffer{}}
 	var skipped []string
 	for _, it := range items {
-		if it.Item <= 0 || uint64(it.Item) > math.MaxUint32 || it.MaxCount < 0 || uint64(it.MaxCount) > math.MaxUint32 {
-			return lyraItemEdit{}, nil, refuse("", "item entry and stock must fit u32, with a positive item entry")
+		if it.Item <= 0 || uint64(it.Item) > math.MaxUint32 || it.MaxCount < 0 || uint64(it.MaxCount) > math.MaxUint32 || uint64(it.Condition) > math.MaxUint32 {
+			return lyraItemEdit{}, nil, refuse("", "item entry, condition and stock must fit u32, with a positive item entry")
 		}
-		v.Offers = append(v.Offers, lyraVendorOffer{ItemEntry: uint32(it.Item), MaxCount: uint32(it.MaxCount)})
+		v.Offers = append(v.Offers, lyraVendorOffer{ItemEntry: uint32(it.Item), MaxCount: uint32(it.MaxCount), ConditionID: uint32(it.Condition)})
 		for _, extra := range []struct {
 			name  string
 			value int
-		}{{"incrtime", it.IncrTime}, {"itemflags", it.ItemFlags}, {"condition_id", it.Condition}} {
+		}{{"incrtime", it.IncrTime}, {"itemflags", it.ItemFlags}} {
 			if extra.value != 0 {
 				skipped = append(skipped, fmt.Sprintf("item %d %s: LyraCore has no equivalent", it.Item, extra.name))
 			}
