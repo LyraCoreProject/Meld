@@ -22,6 +22,7 @@
 		empty: [],
 		read: async () => {
 			const requested = entry
+			if (realm) list = null
 			const c = await ReadCreatureSpells(requested)
 			if (entry === requested) list = c
 			// Plain objects, which the state proxies (a class instance it would not), so an edit in place shows and counts.
@@ -161,6 +162,8 @@
 	{/if}
 	{#if rows.loading}
 		<p class="dim">Loading the spells…</p>
+	{:else if realm && !list}
+		<button onclick={revert}>Retry loading spells</button>
 	{:else if clearing}
 		<p class="dim">Save to clear the spell override, or revert to keep it.</p>
 	{:else if rows.rows.length === 0 && !locked}
