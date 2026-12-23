@@ -74,8 +74,12 @@ type projectFile struct {
 
 // ReadProjectFolder reads the project file in dir. A folder without one is a project of the
 // folder's name with no client yet (os.ErrNotExist is not an error here).
-func ReadProjectFolder(dir string) (Project, error) {
+// A caller can supply a default name for a new or unnamed project.
+func ReadProjectFolder(dir string, defaultName ...string) (Project, error) {
 	p := Project{Name: filepath.Base(filepath.Clean(dir)), Path: dir}
+	if len(defaultName) != 0 {
+		p.Name = defaultName[0]
+	}
 	b, err := os.ReadFile(filepath.Join(dir, ProjectFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return p, nil

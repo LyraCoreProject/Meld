@@ -17,7 +17,10 @@ Clearing the Realm makes the saved folder available again.
   local realm with `MELD_LYRACORE_URL`, `MELD_LYRACORE_DATABASE`, `MELD_LYRACORE_TOKEN_FILE` (the path
   of the realm's owner token, read again at each call) and `MELD_WOW_PATH` (the client folder). They
   hold for that session only (`lyraSession` in `app_lyracore.go`, `NewApp`), nothing is saved, and the
-  LyraCore Realm dialog shows them read-only.
+  LyraCore Realm dialog shows them read-only. With `MELD_LYRACORE_PROJECT` and `MELD_LYRACORE_URL`
+  set, Meld opens or creates the named Realm project folder for this session and pairs it with the
+  session's client. Opening another project for the same client stays local to the session. To
+  change a client supplied by the CLI, run `lyracore config set client-data PATH`.
 - Otherwise Edit › Preferences › Folders › LyraCore Realm… (`LyraCoreDialog.svelte`, bindings `LyraCore` and
   `SetLyraCore`) saves `config.LyraCore`: the SpacetimeDB URL, the Operator's token and the database.
 - `internal/stdb` is the HTTP client: `SQL`/`Query` (`POST /v1/database/<db>/sql`, rows as raw JSON so
