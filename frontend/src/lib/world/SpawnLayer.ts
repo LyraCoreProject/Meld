@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { setStatus } from '../state/editor.svelte'
 import { vmangos } from '../wails/models'
 import { getAsset, isWowType, onAssetLoaded } from '../models/assets'
 import { spawnType } from './spawnInfo'
@@ -89,6 +90,15 @@ export function spawnMatrix(s: vmangos.WorldSpawn, model: boolean, out: THREE.Ma
  * can list what changed for the world database (see world/spawnEdits.ts).
  */
 export class SpawnLayer {
+	/** Held from the first Realm write until the authoritative rows are back. */
+	realmSave: { retry?: () => Promise<string> } | null = null
+
+	canEdit() {
+		if (!this.realmSave) return !this.disposed
+		setStatus(this.realmSave.retry ? 'Use Save Spawns to retry the Realm reload before editing.' : 'Saving to the Realm')
+		return false
+	}
+
 	readonly group = new THREE.Group()
 	/** The spawns drawn now, in the region's coordinates. */
 	spawns: vmangos.WorldSpawn[] = []
@@ -207,6 +217,7 @@ export class SpawnLayer {
 	 */
 	set(spawns: vmangos.WorldSpawn[], keepAdded = false) {
 		if (this.disposed) return
+		if (!keepAdded) this.realmSave = null
 		const keys = new Map(spawns.map((s) => [spawnKey(s), s]))
 		const added = new Map<string, vmangos.WorldSpawn>()
 		if (keepAdded) for (const k of this.created) if (!keys.has(k)) added.set(k, this.originals.get(k)!)
@@ -463,11 +474,13 @@ export class SpawnLayer {
 	 * `refresh` it.
 	 */
 	touch(s: vmangos.WorldSpawn) {
+		if (!this.canEdit()) return false
 		const key = spawnKey(s)
 		if (!this.originals.has(key)) this.originals.set(key, cloneSpawn(s))
 		this.changes.mark(key)
 		// Marked before the change too: a field written after the last `refresh` (a dragged follower's slot) still goes out.
 		this.sessionMarks?.add(key)
+		return true
 	}
 
 	/**
@@ -553,6 +566,7 @@ export class SpawnLayer {
 	 * given), which the world database is told of with it: the save writes what differs from it.
 	 */
 	add(s: vmangos.WorldSpawn, original: vmangos.WorldSpawn = s) {
+		if (!this.canEdit()) return
 		const key = spawnKey(s)
 		this.spawns.push(s)
 		this.keys.set(key, s)
@@ -571,6 +585,7 @@ export class SpawnLayer {
 
 	/** Removes a spawn; one the database has is deleted from it on save. */
 	remove(s: vmangos.WorldSpawn) {
+		if (!this.canEdit()) return
 		const key = spawnKey(s)
 		const i = this.spawns.indexOf(s)
 		if (i < 0) return
@@ -743,6 +758,7 @@ export class SpawnLayer {
 	private disposed = false
 
 	dispose() {
+		this.realmSave = null
 		this.disposed = true
 		this.unsubscribe()
 		this.clearMeshes()

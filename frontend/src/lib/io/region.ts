@@ -27,7 +27,9 @@ import { isGuestMap, moveSessionMap } from '../session/shared.svelte'
  */
 async function loadSpawns(engine: Engine, d: MapDocument, mapName: string, x: number, y: number, size: number) {
 	try {
+		const before = d.spawnLayer.spawns
 		const spawns = await LoadSpawns(mapName, x, y, size)
+		if (d.spawnLayer.realmSave || d.spawnLayer.spawns !== before) return
 		engine.setSpawns(d, spawns, true)
 		setStatus(`Loaded ${spawns.length} creatures and game objects from the server.`, 8000)
 	} catch (err) {
@@ -47,6 +49,15 @@ export function reloadSpawns(engine: Engine) {
 		setStatus("The session's spawns are the host's: they are not read from your server", 6000)
 		return
 	}
+	if (d.spawnLayer.realmSave) {
+		const retry = d.spawnLayer.realmSave.retry
+		if (retry)
+			void retry().then(
+				(note) => setStatus(note, 12000),
+				(err) => setStatus(String(err), 12000),
+			)
+		return
+	}
 	engine.setSpawnsError(d, '')
 	setStatus('Loading creatures and game objects from the server…')
 	void loadSpawns(engine, d, editor.regionMap, b.x, b.y, b.size)
@@ -63,11 +74,12 @@ export function unsavedSpawnRegions(engine: Engine): string[] {
  * external one (#856). Each is emptied first, so a region whose read fails shows none rather than
  * the other database's.
  */
-export function reloadAllSpawns(engine: Engine) {
+export function reloadAllSpawns(engine: Engine, realmChanged = false) {
 	for (const d of engine.documents) {
 		const r = d.meta.region
 		// A guest's session map keeps the host's spawns (#1020).
 		if (!r || isGuestMap(d.id)) continue
+		if (realmChanged) d.history.forgetSpawns(d === engine.activeDocument())
 		engine.setSpawns(d, [])
 		void loadSpawns(engine, d, r.mapName, r.x, r.y, r.size)
 	}

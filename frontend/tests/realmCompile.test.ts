@@ -3,6 +3,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { Engine } from '../src/lib/engine/Engine'
 
+const { SpawnLayer } = await import('../src/lib/world/SpawnLayer.ts')
 const { compileRegion } = await import('../src/lib/io/compile.ts')
 const { editor, prefs, ui } = await import('../src/lib/state/editor.svelte.ts')
 const { setRealmSaves } = await import('../src/lib/state/saving.ts')
@@ -12,7 +13,7 @@ test('Realm compile saves spawn-only edits, warns after terrain writes and never
 	const before = { go: g.go, realm: ui.realm, block: editor.regionBlock, map: editor.regionMap, check: prefs.checkBeforeCompile }
 	const calls: string[] = []
 	let patch = ''
-	const doc = { history: { changes: 1 }, leftOut: new Set<string>() }
+	const doc = { history: { changes: 1, forgetSpawns: () => {} }, spawnLayer: new SpawnLayer(), leftOut: new Set<string>() }
 	const region = { mapName: 'Azeroth', x: 30, y: 30, size: 1 }
 	const engine = {
 		activeDocumentId: () => 1,
@@ -25,7 +26,7 @@ test('Realm compile saves spawn-only edits, warns after terrain writes and never
 		outerHeights: () => new Float32Array(),
 		exportInput: () => ({ size: 0, cellSize: 1, objects: [] }),
 		spawnEdits: () => [{ spawn: { kind: 'object', guid: 1 } }],
-		markSpawnsSaved: () => calls.push('saved'),
+		setSpawns: () => calls.push('saved'),
 	} as unknown as Engine
 	g.go = {
 		main: {
@@ -34,6 +35,7 @@ test('Realm compile saves spawn-only edits, warns after terrain writes and never
 					calls.push('client')
 					return { patch, tiles: 1, changed: patch ? 1 : 0, mapId: 0, changedTiles: ['30_30'] }
 				},
+				LoadSpawns: async () => [],
 				ApplySpawnEdits: async () => {
 					calls.push('realm')
 					return { live: true, changed: 1, added: 0, deleted: 0 }
@@ -64,6 +66,7 @@ test('Realm compile saves spawn-only edits, warns after terrain writes and never
 			assert.doesNotMatch(ui.status, /restart|vmangos/i)
 		}
 	} finally {
+		doc.spawnLayer.dispose()
 		setRealmSaves(before.realm)
 		editor.regionBlock = before.block
 		editor.regionMap = before.map

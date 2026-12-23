@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { vmangos } from '../wails/models'
 import type { Tool, ToolContext } from './Tool'
-import { editor, prefs, setStatus } from '../state/editor.svelte'
+import { editor, prefs, setStatus, ui } from '../state/editor.svelte'
 import type { Command } from '../state/history'
 import { getAsset } from '../models/assets'
 import { GhostPool } from './ghosts'
@@ -85,7 +85,7 @@ export class SpawnBrushTool implements Tool {
 	}
 
 	onDown(ctx: ToolContext, hit: THREE.Vector3 | null, e: PointerEvent) {
-		if (!hit) return
+		if (!hit || !ctx.spawns.canEdit()) return
 		const brush = this.brush
 		if (!brush.entries.length) {
 			setStatus("The spawn brush has no creatures yet: pick some in the browser's Creatures tab below.", 6000)
@@ -105,7 +105,7 @@ export class SpawnBrushTool implements Tool {
 	}
 
 	tick(ctx: ToolContext, _dt: number, hit: THREE.Vector3 | null) {
-		if (!hit || !this.cmds) return
+		if (!hit || !this.cmds || !ctx.spawns.canEdit()) return
 		if (this.erasing) {
 			this.erase(ctx, hit)
 			return
@@ -128,6 +128,7 @@ export class SpawnBrushTool implements Tool {
 		const n = cmds.length
 		const label = this.erasing ? `Erase ${n} creature${n === 1 ? '' : 's'}` : `Spawn brush (${n} creature${n === 1 ? '' : 's'})`
 		ctx.history.push({
+			spawns: true,
 			label,
 			undo: () =>
 				spawnsBatch(ctx.spawns, () => {
@@ -228,7 +229,8 @@ export class SpawnBrushTool implements Tool {
 		s.levelMax = lv.max
 		s.movementType = brush.movement === 'random' && brush.wander > 0 ? 1 : 0
 		s.wanderDistance = s.movementType ? brush.wander : 0
-		s.respawnSecs = s.respawnMaxSecs = Math.max(0, Math.round(brush.respawnSecs))
+		s.respawnSecs = Math.max(0, Math.round(brush.respawnSecs))
+		s.respawnMaxSecs = ui.realm ? 0 : s.respawnSecs
 		this.cmds!.push(spawnAdd(ctx.spawns, s, `Add ${e.name}`))
 		this.pushNear(x, z)
 		return true

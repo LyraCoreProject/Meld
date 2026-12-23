@@ -490,13 +490,21 @@ export function pasteRegion(
 	const cs = terrain.cellSize
 	const added = opts.objects ? decodeObjects(terrain, objects, clip.objects, px * cs, pz * cs) : []
 
-	const spawnsCmd = opts.spawns !== false && addSpawns && clip.spawns?.length ? addSpawns(px * cs, pz * cs) : null
+	let spawnsCmd = opts.spawns !== false && addSpawns && clip.spawns?.length ? addSpawns(px * cs, pz * cs) : null
 
 	const terrainCmd = stroke.finish()
-	if (!terrainCmd && !liquidCmd && !chunkCmd && !shadowCmd && !added.length && !paletteChanged && !spawnsCmd) return null
+	const onlySpawns = !terrainCmd && !liquidCmd && !chunkCmd && !shadowCmd && !added.length && !paletteChanged
+	if (onlySpawns && !spawnsCmd) return null
 	const objectsCmd = added.length ? addedCommand(objects, added, 'Paste') : null
 	return {
 		label: 'Paste',
+		spawns: onlySpawns
+			? true
+			: spawnsCmd
+				? () => {
+						spawnsCmd = null
+					}
+				: undefined,
 		bytes: (terrainCmd?.bytes ?? 0) + (liquidCmd?.bytes ?? 0) + (chunkCmd?.bytes ?? 0) + (shadowCmd?.bytes ?? 0),
 		undo: () => {
 			terrainCmd?.undo()

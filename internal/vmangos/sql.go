@@ -116,8 +116,9 @@ type Result struct {
 	// Live says the edits went into a running LyraCore realm, which shows them at once.
 	Live bool `json:"live"`
 	// A failed second call leaves the new patrols pending, in the original guid order.
-	PatrolError string `json:"patrolError,omitempty"`
-	PatrolGUIDs []int  `json:"patrolGuids,omitempty"`
+	PatrolError  string `json:"patrolError,omitempty"`
+	PatrolGUIDs  []int  `json:"patrolGuids,omitempty"`
+	SpawnRefused string `json:"spawnRefused,omitempty"`
 }
 
 // Rows elsewhere that name a spawn by its guid, removed with it.

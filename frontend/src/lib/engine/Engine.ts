@@ -4888,6 +4888,7 @@ export class Engine {
 	 */
 	private pasteArea(clip: MapClip, px: number, pz: number, ids: SpawnIds | null, opts: PasteOptions = { ...editor.paste }) {
 		const layer = this.doc.spawnLayer
+		if (ids && !layer.canEdit()) return
 		const terrain = this.terrain
 		let pastedSpawns = 0
 		const addSpawns = ids

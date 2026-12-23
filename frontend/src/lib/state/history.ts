@@ -17,7 +17,7 @@ const runes: HistorySink = {
 
 /** A map's undo stack (historyCore.ts), reporting to the editor's state. */
 export class History extends HistoryCore {
-	constructor() {
-		super(runes)
+	constructor(canNavigate?: () => boolean) {
+		super(runes, canNavigate)
 	}
 }

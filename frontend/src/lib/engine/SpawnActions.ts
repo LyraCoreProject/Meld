@@ -22,6 +22,7 @@ import { creatureTemplateOf, newCreatureSpawn, newObjectSpawn, selectSpawn, spaw
 
 /** The most Teleport items a spawn's menu lists (#308); a boss with many blink spots would fill the screen. */
 const MAX_TELEPORT_ITEMS = 10
+const FIRST_TEMPORARY_GUID = 2 ** 48
 
 /** Why a guest can't place template `name` (#1050): its session map has no spawn of it to copy. */
 const notOnSessionMap = (name: string) => `No ${name} is on the session's map to copy; a guest places only what the host's spawns use.`
@@ -77,7 +78,13 @@ export interface SpawnHost {
  */
 export class SpawnActions {
 	/** The guid the next placed spawn of each kind gets; 0 until the world database has been asked. */
-	private next: Record<SpawnKind, number> = { creature: 0, object: 0 }
+	private databaseNext: Record<SpawnKind, number> = { creature: 0, object: 0 }
+	// The Realm reserves the low 48 bits for real guids (lyraPlaceholderGUID in Go).
+	// Keep its placeholders out of the database allocator across connection changes.
+	private realmNext: Record<SpawnKind, number> = { creature: FIRST_TEMPORARY_GUID, object: FIRST_TEMPORARY_GUID }
+	private get next() {
+		return ui.realm ? this.realmNext : this.databaseNext
+	}
 	/** A read of the database's next creature guid is under way (for the spawn brush, which can't wait). */
 	private guidReading = false
 	/** The looks of the spawn brush's templates (#171), by display and equipment; null while one is read. */
@@ -337,7 +344,7 @@ export class SpawnActions {
 	async editSpawn(key: string, vals: SpawnFields, label: string) {
 		const d = this.host.doc
 		const s = d.spawnLayer.get(key)
-		if (!s) return
+		if (!s || !d.spawnLayer.canEdit()) return
 		let full: SpawnFields
 		try {
 			// A guest's session map dresses it from the map's own rows (#1087): the guest may have no server.
@@ -455,7 +462,9 @@ export class SpawnActions {
 	private async place(name: string, make: () => Promise<vmangos.WorldSpawn>) {
 		const d = this.host.doc
 		try {
+			if (!d.spawnLayer.canEdit()) return
 			const s = await make()
+			if (!d.spawnLayer.canEdit()) return
 			d.history.push(spawnAdd(d.spawnLayer, s, `Add ${name}`))
 			if (d === this.host.doc) selectSpawn(s)
 		} catch (err) {
@@ -606,7 +615,7 @@ export class SpawnActions {
 		})
 		const kind = spawn.kind === 'object' ? 'object' : 'creature'
 		// Copy id (#681): the template's entry and this placement's guid (none yet for a new spawn).
-		const ids = [{ what: `${kind} entry`, id: spawn.entry }, ...(spawn.guid > 0 ? [{ what: 'spawn guid', id: spawn.guid }] : [])]
+		const ids = [{ what: `${kind} entry`, id: spawn.entry }, ...(spawn.guid > 0 && (!ui.realm || spawn.guid < FIRST_TEMPORARY_GUID) ? [{ what: 'spawn guid', id: spawn.guid }] : [])]
 		items.push({ separator: true }, ...copyItems({ ids, name: spawn.name }))
 		items.push({ separator: true }, { label: 'Delete spawn', shortcut: firstKeyOf('deleteSelected'), danger: true, run: () => this.deleteSelectedSpawn() })
 		return { title, items }

@@ -11,6 +11,8 @@ export interface HistorySink {
 }
 
 export interface Command {
+	/** A spawn-only step, or a mixed step that can release just its spawn edits. */
+	spawns?: true | (() => void)
 	label: string
 	/** About how many bytes the step holds (its saved terrain), for the history's byte budget. */
 	bytes?: number
@@ -37,8 +39,11 @@ export interface HistoryStep {
 export class History {
 	private readonly sink: HistorySink
 
-	constructor(sink: HistorySink) {
+	private readonly canNavigate: () => boolean
+
+	constructor(sink: HistorySink, canNavigate = () => true) {
 		this.sink = sink
+		this.canNavigate = canNavigate
 	}
 
 	private stack: Command[] = []
@@ -59,6 +64,7 @@ export class History {
 	}
 
 	push(cmd: Command) {
+		if (cmd.spawns && !this.canNavigate()) return
 		for (let i = this.index; i < this.stack.length; i++) this.held -= this.stack[i].bytes ?? 0
 		this.stack.length = this.index
 		this.times.length = this.index
@@ -89,7 +95,7 @@ export class History {
 	}
 
 	undo() {
-		if (this.index === 0) return null
+		if (!this.canNavigate() || this.index === 0) return null
 		const cmd = this.stack[--this.index]
 		cmd.undo()
 		this.changed()
@@ -98,7 +104,7 @@ export class History {
 	}
 
 	redo() {
-		if (this.index >= this.stack.length) return null
+		if (!this.canNavigate() || this.index >= this.stack.length) return null
 		const cmd = this.stack[this.index++]
 		cmd.redo()
 		this.changed()
@@ -113,6 +119,23 @@ export class History {
 			this.times.shift()
 			this.trimmed = true
 		}
+	}
+
+	/** A Realm save can replace guids. Old closures must no longer edit those rows. */
+	forgetSpawns(active = true) {
+		for (let i = this.stack.length - 1; i >= 0; i--) {
+			const cmd = this.stack[i]
+			if (!cmd.spawns) continue
+			if (cmd.spawns !== true) {
+				cmd.spawns()
+				continue
+			}
+			this.held -= cmd.bytes ?? 0
+			this.stack.splice(i, 1)
+			this.times.splice(i, 1)
+			if (i < this.index) this.index--
+		}
+		if (active) this.sync()
 	}
 
 	clear() {
@@ -139,6 +162,7 @@ export class History {
 	 * changed. Each step runs as Undo and Redo run it, so the History window's jump is many undo steps.
 	 */
 	goTo(position: number) {
+		if (!this.canNavigate()) return false
 		const target = Math.max(0, Math.min(this.stack.length, position))
 		if (target === this.index) return false
 		while (this.index > target) this.stack[--this.index].undo()

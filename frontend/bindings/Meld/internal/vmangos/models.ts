@@ -2483,6 +2483,7 @@ export interface Result {
      */
     "patrolError"?: string;
     "patrolGuids"?: number[] | null;
+    "spawnRefused"?: string;
 }
 
 /**

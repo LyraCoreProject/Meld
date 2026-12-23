@@ -48,7 +48,7 @@
 		try {
 			await SetLyraCore(nextUrl, token, database)
 			setRealmSaves(nextUrl !== '')
-			if (engine) reloadAllSpawns(engine)
+			if (engine) reloadAllSpawns(engine, true)
 			setStatus(nextUrl ? `Connected to the LyraCore realm at ${nextUrl}.` : 'Cleared the LyraCore realm.')
 			close()
 		} catch (e) {
