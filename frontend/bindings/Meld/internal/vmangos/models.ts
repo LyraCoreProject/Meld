@@ -608,6 +608,7 @@ export interface CreatureSpell {
  * ListID is zero for no spells; Unavailable makes a realm list read-only.
  */
 export interface CreatureSpells {
+    "flat"?: boolean;
     "unavailable"?: string;
     "listId": number;
     "name": string;

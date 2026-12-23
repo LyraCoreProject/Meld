@@ -33,7 +33,13 @@ func readLyraCreatureDisplays(realm *lyracore.Realm, entry int) ([]lyraCreatureD
 	}
 	rows := []row{}
 	err = t.Each(func(r *stdb.Row) error {
-		rows = append(rows, row{r.Uint("id"), lyraCreatureDisplay{uint32(r.Uint("display_id")), float32(r.Float("scale")), uint32(r.Uint("weight")), uint8(r.Uint("gender")), float32(r.Float("bounding_radius"))}})
+		// Spawn appearance overrides are keyed by creature GUID, even when
+		// the spawn and the template share an entry and model.
+		id := r.Uint("id")
+		if id>>48 == lyracore.HighUnit {
+			return nil
+		}
+		rows = append(rows, row{id, lyraCreatureDisplay{uint32(r.Uint("display_id")), float32(r.Float("scale")), uint32(r.Uint("weight")), uint8(r.Uint("gender")), float32(r.Float("bounding_radius"))}})
 		return nil
 	})
 	sort.Slice(rows, func(i, j int) bool { return rows[i].id < rows[j].id })
@@ -138,16 +144,22 @@ func lyraDisplayChanges(realm *lyracore.Realm, dataDir string, entry int, f lyra
 			}
 		}
 		d := lyraCreatureDisplay{DisplayID: uint32(id), Scale: float32(scale), Weight: uint32(weight), BoundingRadius: 0.389}
-		metadata, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT gender, bounding_radius FROM game_creature_display WHERE display_id = %d LIMIT 1", id))
-		if err != nil {
-			return nil, err
-		}
-		if err := metadata.Each(func(r *stdb.Row) error {
-			d.Gender = uint8(r.Uint("gender"))
-			d.BoundingRadius = float32(r.Float("bounding_radius"))
-			return nil
-		}); err != nil {
-			return nil, err
+		// A scale or weight edit must keep this row's metadata, even if a different
+		// creature uses the same model with a different radius.
+		if i <= len(stored) && stored[i-1].DisplayID == d.DisplayID {
+			d.Gender, d.BoundingRadius = stored[i-1].Gender, stored[i-1].BoundingRadius
+		} else {
+			metadata, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT gender, bounding_radius FROM game_creature_display WHERE display_id = %d AND id < %d LIMIT 1", id, lyracore.CreatureGUID(0)))
+			if err != nil {
+				return nil, err
+			}
+			if err := metadata.Each(func(r *stdb.Row) error {
+				d.Gender = uint8(r.Uint("gender"))
+				d.BoundingRadius = float32(r.Float("bounding_radius"))
+				return nil
+			}); err != nil {
+				return nil, err
+			}
 		}
 		if d.Scale == 0 {
 			d.Scale = 1

@@ -17,6 +17,7 @@ type lyraCreatureUpdate struct {
 	Fields lyraCreatureFields `json:"fields"`
 }
 type lyraCreatureEdit struct {
+	SpellLink  *lyraCreatureSpellLink `json:"setCreatureSpellList,omitempty"`
 	Death      *lyraLootList          `json:"setCreatureLoot,omitempty"`
 	Pickpocket *lyraLootList          `json:"setPickpocketLoot,omitempty"`
 	Skinning   *lyraLootList          `json:"setSkinningLoot,omitempty"`
@@ -147,10 +148,11 @@ func SaveLyraCreature(realm *lyracore.Realm, dataDir string, entry int, values m
 }
 
 func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, error) {
-	fields := lyraCreatureFields{Name: name, DisplayID: 49, Level: 1, MaxLevel: 1, Health: 100, MaxLevelHealth: 100, FactionTemplate: 35, CreatureType: 7, Scale: 1, BaseAttackTimeMS: 2000, DamageMin: 1, DamageMax: 2}
+	fields := lyraCreatureFields{Name: name, DisplayID: 49, Level: 1, MaxLevel: 1, Health: 100, MaxLevelHealth: 100, FactionTemplate: 35, CreatureType: 7, Scale: 1, BaseAttackTimeMS: 2000, DamageMin: 1, DamageMax: 2, AggroRange: 20}
 	var copiedDisplays []lyraCreatureDisplay
 	var copiedSpells []lyraCreatureSpell
 	var copiedCast *lyraSomeSpell
+	var copiedList uint32
 	if base != 0 {
 		var err error
 		fields, err = readLyraCreature(realm, base)
@@ -165,6 +167,10 @@ func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, erro
 			copiedDisplays = displays
 		}
 		copiedSpells, copiedCast, err = readLyraSpellRows(realm, base)
+		if err != nil {
+			return 0, err
+		}
+		copiedList, err = readLyraSpellLink(realm, base)
 		if err != nil {
 			return 0, err
 		}
@@ -189,6 +195,9 @@ func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, erro
 	}
 	if base != 0 {
 		edits := []lyraCreatureEdit{{Spells: &lyraCreatureSpellList{CreatureEntry: entry, Spells: copiedSpells}}, {Cast: &lyraCreatureCast{CreatureEntry: entry, SpellID: copiedCast}}}
+		if copiedList != 0 {
+			edits = append(edits, lyraCreatureEdit{SpellLink: &lyraCreatureSpellLink{CreatureEntry: entry, ListID: copiedList}})
+		}
 		if len(copiedDisplays) > 0 {
 			edits = append(edits, lyraCreatureEdit{Displays: &lyraCreatureDisplays{Entry: entry, Displays: copiedDisplays}})
 		}
@@ -204,12 +213,15 @@ func ListLyraDisplays(realm *lyracore.Realm, dataDir string) ([]DisplayEntry, er
 	if err != nil {
 		return nil, err
 	}
-	displays, err := realm.DB.Query(realm.Database, "SELECT entry, display_id FROM game_creature_display")
+	displays, err := realm.DB.Query(realm.Database, "SELECT id, entry, display_id FROM game_creature_display")
 	if err != nil {
 		return nil, err
 	}
 	byEntry := map[uint64]map[int]bool{}
 	if err := displays.Each(func(r *stdb.Row) error {
+		if r.Uint("id")>>48 == lyracore.HighUnit {
+			return nil
+		}
 		entry := r.Uint("entry")
 		if byEntry[entry] == nil {
 			byEntry[entry] = map[int]bool{}
