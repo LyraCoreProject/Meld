@@ -273,24 +273,59 @@ test('without a Realm, saving keeps the database guid and the undo step', async 
 	}
 })
 
-test('after a lost reply a new creature with no patrol keeps its path pending on the Realm guid', async () => {
+test('after a lost reply a cyclic copy keeps its path pending on the new waypoint creature', async () => {
 	const layer = new SpawnLayer()
 	const path = [{ ...newWaypoint(1, 2, 3), waitMs: 4500 }]
 	const { engine, restore } = fixture(layer, {
 		ApplySpawnEdits: async () => {
 			throw new Error('timeout')
 		},
-		LoadSpawns: async () => [creature(17, 100)],
+		LoadSpawns: async () => [{ ...creature(17, 100), movementType: 2 }],
 	})
 	try {
-		layer.add({ ...creature(2 ** 48, 100), waypoints: path })
+		layer.add({ ...creature(2 ** 48, 100), movementType: 3, waypoints: path })
 		await saveSpawns(engine)
 		assert.match(ui.status, /Patrols are still pending/)
 		const edits = layer.edits()
 		assert.equal(edits.length, 1)
 		assert.equal(edits[0].created, false)
 		assert.equal(edits[0].spawn.guid, 17)
+		assert.equal(edits[0].spawn.movementType, 2)
 		assert.deepEqual(edits[0].spawn.waypoints, path)
+	} finally {
+		restore()
+	}
+})
+
+test('an unreachable Realm keeps the creature edit for the next save without reloading', async () => {
+	const layer = new SpawnLayer()
+	layer.set([creature(7, 100)])
+	const batches: vmangos.SpawnEdit[][] = []
+	let reads = 0
+	const { doc, engine, restore } = fixture(layer, {
+		ApplySpawnEdits: async (_map: string, _x: number, _y: number, _size: number, edits: vmangos.SpawnEdit[]) => {
+			batches.push(edits)
+			if (batches.length === 1) return { spawnRefused: 'The Realm is not reachable.' }
+			return { live: true, added: 0, changed: 1, deleted: 0 }
+		},
+		LoadSpawns: async () => {
+			reads++
+			return [{ ...creature(7, 100), x: 8 }]
+		},
+	})
+	try {
+		doc.history.push(spawnChange(layer, 'monster/7', { x: 8 }, 'Move')!)
+		await saveSpawns(engine)
+		assert.match(ui.status, /Realm is not reachable/)
+		assert.equal(reads, 0)
+		assert.equal(layer.canEdit(), true)
+		assert.equal(layer.editCount(), 1)
+		assert.equal(doc.history.position, 1)
+		await saveSpawns(engine)
+		assert.equal(reads, 1)
+		assert.equal(batches.length, 2)
+		assert.equal(batches[1][0].spawn.x, 8)
+		assert.equal(layer.editCount(), 0)
 	} finally {
 		restore()
 	}

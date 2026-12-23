@@ -4925,8 +4925,10 @@ export class Engine {
 		ui.pasting = false
 		const copied = ids ? (clip.spawns?.length ?? 0) : 0
 		const off = copied - pastedSpawns
-		const spawns = pastedSpawns ? ` with ${pastedSpawns} new ${pastedSpawns === 1 ? 'spawn' : 'spawns'}${off ? ` (${off} off the map left out)` : ''}, saved with the map's spawns` : ''
-		if (ids || !opts.spawns || !clip.spawns?.length) setStatus(`Pasted${spawns}. ${keysOf('undo')} to undo.`)
+		const realmPaste = ui.realm && pastedSpawns > 0
+		const note = realmPaste ? '. On a Realm, pasted spawns carry only placement and patrol' : ", saved with the map's spawns"
+		const spawns = pastedSpawns ? ` with ${pastedSpawns} new ${pastedSpawns === 1 ? 'spawn' : 'spawns'}${off ? ` (${off} off the map left out)` : ''}${note}` : ''
+		if (ids || !opts.spawns || !clip.spawns?.length) setStatus(`Pasted${spawns}. ${keysOf('undo')} to undo.`, realmPaste ? 8000 : undefined)
 	}
 
 	// ---------------------------------------------------------------- editing API
