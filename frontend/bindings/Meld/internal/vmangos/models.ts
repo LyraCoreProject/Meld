@@ -3425,6 +3425,7 @@ export interface Waypoint {
     "waitMs": number;
     "wanderDistance": number;
     "scriptId": number;
+    "sourcePoint"?: number;
 }
 
 /**

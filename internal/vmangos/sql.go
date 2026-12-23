@@ -75,6 +75,7 @@ type PathPoint struct {
 	WaitMs         int
 	WanderDistance float64
 	ScriptID       int
+	SourcePoint    uint32
 }
 
 // samePath says whether two paths have the same points.
@@ -84,7 +85,7 @@ func samePath(a, b []PathPoint) bool {
 	}
 	for i := range a {
 		p, q := a[i], b[i]
-		if p.WaitMs != q.WaitMs || p.ScriptID != q.ScriptID || math.Abs(p.WanderDistance-q.WanderDistance) > 1e-3 ||
+		if p.WaitMs != q.WaitMs || p.ScriptID != q.ScriptID || p.SourcePoint != q.SourcePoint || math.Abs(p.WanderDistance-q.WanderDistance) > 1e-3 ||
 			math.Abs(p.X-q.X) > 1e-3 || math.Abs(p.Y-q.Y) > 1e-3 || math.Abs(p.Z-q.Z) > 1e-3 || math.Abs(p.O-q.O) > 1e-4 {
 			return false
 		}

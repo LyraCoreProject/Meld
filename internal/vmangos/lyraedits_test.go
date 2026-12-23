@@ -3,6 +3,8 @@ package vmangos
 import (
 	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,10 +44,10 @@ func TestLyraEditsAddChangeDelete(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 	for _, want := range []string{
-		`{"createCreature":{"entry":620,"placement":{"map_id":0,"x":4,"y":5,"z":6,"orientation":0,"movement_type":0,"respawn_secs":300}}}`,
+		`{"createCreature":{"entry":620,"placement":{"map_id":0,"x":4,"y":5,"z":6,"orientation":0,"movement_type":0,"respawn_secs":300,"rest":null}}}`,
 		`{"deleteGameObject":17370383762768003081}`,
 		`{"updateGameObject":{"fields":{"template_entry":1732,"map_id":0,"x":0,"y":0,"z":0,"orientation":1,"state":0,`,
-		`{"updateCreature":{"guid":` + jsonUint(lyracore.CreatureGUID(wolf)) + `,"placement":{"map_id":0,"x":1,"y":2,"z":3,"orientation":0.5,"movement_type":1,"respawn_secs":120}}}`,
+		`{"updateCreature":{"guid":` + jsonUint(lyracore.CreatureGUID(wolf)) + `,"placement":{"map_id":0,"x":1,"y":2,"z":3,"orientation":0.5,"movement_type":1,"respawn_secs":120,"rest":null}}}`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in\n%s", want, got)
@@ -75,15 +77,59 @@ func TestLyraEditsPatrol(t *testing.T) {
 	g := lyracore.PackCreatureGUID(299, 7)
 	orig := Spawn{Kind: Creature, GUID: g, Entry: 299, MovementType: 2, Path: []PathPoint{{X: 1}}}
 	s := orig
-	s.Path = []PathPoint{{X: 1}, {X: 2, Y: 3, Z: 4}}
+	s.Path = []PathPoint{{X: 1, WaitMs: 42, O: 1.5, WanderDistance: 3.25, ScriptID: 8, SourcePoint: 9}, {X: 2, Y: 3, Z: 4}}
 	got, _ := lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
-	want := `{"setCreatureWaypoints":{"guid":` + jsonUint(lyracore.CreatureGUID(g)) + `,"points":[{"x":1,"y":0,"z":0},{"x":2,"y":3,"z":4}]}}`
+	want := `{"setCreatureWaypoints":{"guid":` + jsonUint(lyracore.CreatureGUID(g)) + `,"points":[{"wait_ms":42,"orientation":1.5,"wander_yd":3.25,"script_id":8,"source_point":9,"x":1,"y":0,"z":0},{"wait_ms":0,"orientation":0,"wander_yd":0,"script_id":0,"source_point":0,"x":2,"y":3,"z":4}]}}`
 	if !strings.Contains(got, want) {
 		t.Fatalf("missing %s in %s", want, got)
 	}
 	got, _ = lyraJSON(t, []Edit{{Spawn: orig, Original: &orig}}, nil)
 	if strings.Contains(got, "setCreatureWaypoints") {
 		t.Fatalf("an unchanged patrol was sent: %s", got)
+	}
+}
+
+func TestLyraEditsImportedPatrol(t *testing.T) {
+	g := lyracore.PackCreatureGUID(299, 7)
+	guid := lyracore.CreatureGUID(g)
+	row := func(id int) any {
+		return map[string]any{"id": id, "creature_guid": guid, "x": id, "y": 1, "z": 2,
+			"orientation": 1.25, "wander_yd": 2.5, "wait_ms": id * 100, "script_id": id + 10, "source_point": id + 20}
+	}
+	table := creatureTableForTest(t, row(3), row(1), row(2))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLyraTable(t, w, table)
+	}))
+	defer server.Close()
+	realm, err := lyracore.Open(lyracore.Settings{URL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, movement := range []int{0, 1, 2, 3} {
+		spawns := []WorldSpawn{{GUID: g, Entry: 299, MovementType: movement}}
+		if err := readLyraWaypoints(realm.DB, realm.Database, spawns, []uint64{guid}, 32, 32); err != nil {
+			t.Fatal(err)
+		}
+		w := spawns[0]
+		orig := serverSpawn(w, 0, 32, 32)
+		w.X++
+		got, _ := lyraJSON(t, []Edit{{Spawn: serverSpawn(w, 0, 32, 32), Original: &orig}}, nil)
+		if !strings.Contains(got, `"movement_type":`+jsonUint(uint64(movement))+`,"respawn_secs":0,"rest":null`) || strings.Contains(got, "setCreatureWaypoints") {
+			t.Fatalf("moving type %d changed the path or placement defaults: %s", movement, got)
+		}
+		// Delete the first point, move the second and insert a point before the last.
+		w.Waypoints = []Waypoint{w.Waypoints[1], {}, w.Waypoints[2]}
+		w.Waypoints[0].Y++
+		got, _ = lyraJSON(t, []Edit{{Spawn: serverSpawn(w, 0, 32, 32), Original: &orig}}, nil)
+		for _, want := range []string{
+			`"wait_ms":200,"orientation":1.25,"wander_yd":2.5,"script_id":12,"source_point":22`,
+			`"wait_ms":0,"orientation":0,"wander_yd":0,"script_id":0,"source_point":0`,
+			`"wait_ms":300,"orientation":1.25,"wander_yd":2.5,"script_id":13,"source_point":23`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("missing %s in %s", want, got)
+			}
+		}
 	}
 }
 

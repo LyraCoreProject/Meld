@@ -20,13 +20,14 @@ const (
 
 // lyraPlacement is the Module's CreatureSpawnPlacement.
 type lyraPlacement struct {
-	MapID        uint32  `json:"map_id"`
-	X            float32 `json:"x"`
-	Y            float32 `json:"y"`
-	Z            float32 `json:"z"`
-	Orientation  float32 `json:"orientation"`
-	MovementType uint8   `json:"movement_type"`
-	RespawnSecs  uint32  `json:"respawn_secs"`
+	MapID        uint32    `json:"map_id"`
+	X            float32   `json:"x"`
+	Y            float32   `json:"y"`
+	Z            float32   `json:"z"`
+	Orientation  float32   `json:"orientation"`
+	MovementType uint8     `json:"movement_type"`
+	RespawnSecs  uint32    `json:"respawn_secs"`
+	Rest         *struct{} `json:"rest"` // null keeps the spawn's rest values.
 }
 
 // lyraObjectFields is the Module's GameObjectSpawnFields.
@@ -46,9 +47,14 @@ type lyraObjectFields struct {
 
 // lyraPoint is the Module's WaypointPoint.
 type lyraPoint struct {
-	X float32 `json:"x"`
-	Y float32 `json:"y"`
-	Z float32 `json:"z"`
+	WaitMs      uint32  `json:"wait_ms"`
+	Orientation float32 `json:"orientation"`
+	WanderYD    float32 `json:"wander_yd"`
+	ScriptID    uint32  `json:"script_id"`
+	SourcePoint uint32  `json:"source_point"`
+	X           float32 `json:"x"`
+	Y           float32 `json:"y"`
+	Z           float32 `json:"z"`
 }
 
 // lyraEdit is one SpawnEdit of the Module: an object with the variant's name as its one key.
@@ -147,6 +153,10 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			ops = append(ops, lyraEdit{"deleteCreature": lyracore.CreatureGUID(s.GUID)})
 		}
 		place := lyraCreature(s)
+		// Changing the minimum also clears the realm's respawn range. Zero is valid on existing rows.
+		if !create && s.RespawnMin == 0 {
+			place.RespawnSecs = 0
+		}
 		if create {
 			ops = append(ops, lyraEdit{"createCreature": map[string]any{"entry": uint32(s.Entry), "placement": place}})
 		} else {
@@ -171,7 +181,8 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 		}
 		points := make([]lyraPoint, len(s.Path))
 		for i, p := range s.Path {
-			points[i] = lyraPoint{X: float32(p.X), Y: float32(p.Y), Z: float32(p.Z)}
+			points[i] = lyraPoint{WaitMs: uint32(p.WaitMs), Orientation: float32(p.O), WanderYD: float32(p.WanderDistance),
+				ScriptID: uint32(p.ScriptID), SourcePoint: p.SourcePoint, X: float32(p.X), Y: float32(p.Y), Z: float32(p.Z)}
 		}
 		waypoints += len(points)
 		ops = append(ops, lyraEdit{"setCreatureWaypoints": map[string]any{"guid": lyracore.CreatureGUID(s.GUID), "points": points}})
@@ -186,7 +197,7 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 func lyraCreature(s Spawn) lyraPlacement {
 	lo, _ := respawn(s)
 	move := s.MovementType
-	if move < 0 || move > 2 {
+	if move < 0 || move > 3 {
 		move = 0
 	}
 	return lyraPlacement{MapID: uint32(s.Map), X: float32(s.X), Y: float32(s.Y), Z: float32(s.Z), Orientation: float32(s.O),
