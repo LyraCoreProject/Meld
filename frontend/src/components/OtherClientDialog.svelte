@@ -7,7 +7,7 @@
 	import { buildCatalog, categoryOrder } from '../lib/wow/catalog'
 	import { indexCatalog, searchAssets, type SearchItem } from '../lib/wow/search'
 	import { listAssets, otherPath } from '../lib/wow/api'
-	import { prefs, wow } from '../lib/state/editor.svelte'
+	import { prefs, ui, wow } from '../lib/state/editor.svelte'
 	import { hasBackend } from '../lib/io/backend'
 	import { browseOther, clientId, forgetOtherClient, importOther, listOther, openOther, other, saveOtherClient } from '../lib/wow/otherClient.svelte'
 	import { askConfirm } from '../lib/state/confirm'
@@ -128,9 +128,11 @@
 		}
 	}
 
-	const REPLACE_WARNING =
+	const patch = $derived(ui.realm ? 'patch-4.MPQ' : 'patch-3.MPQ')
+	const REPLACE_WARNING = $derived(
 		'The current client then reads the other client’s version of these files: every map and the game show it from then on, and Meld has no command to take it out again. ' +
-		'To undo, close Meld and the game and put Data\\patch-3.MPQ.prev (the patch as it was) back over patch-3.MPQ, before Meld writes the patch again.'
+			`To undo, close Meld and the game and put Data\\${patch}.prev (the patch as it was) back over ${patch}, before Meld writes the patch again.`,
+	)
 
 	/** Imports the refused assets again, writing their own files over the current client's. */
 	async function replaceAssets(paths: string[]) {
@@ -256,7 +258,7 @@
 				{/if}
 				{#if result.replaced.length}
 					<details>
-						<summary class="warn">{plural(result.replaced.length, 'file')} written over this client’s copy (patch-3.MPQ.prev holds the patch as it was)</summary>
+						<summary class="warn">{plural(result.replaced.length, 'file')} written over this client’s copy ({patch}.prev holds the patch as it was)</summary>
 						<ul>
 							{#each result.replaced as r (r)}<li>{r}</li>{/each}
 						</ul>

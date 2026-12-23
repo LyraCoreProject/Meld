@@ -20,7 +20,9 @@ import (
 )
 
 func lyraTestCreature() lyraCreatureFields {
-	return lyraCreatureFields{Name: "Forest keeper", Subname: "Watch", DisplayID: 100, Level: 10, Health: 250, FactionTemplate: 35, NPCFlags: 129, UnitFlags: 0x2000040, CreatureType: 7, CreatureFamily: 1, TypeFlags: 4, Rank: 1, Scale: 1.25, BaseAttackTimeMS: 2000, MoneyMin: 1, MoneyMax: 12, MaxLevel: 12, MaxLevelHealth: 320, AggroRange: 17, DamageMin: 5, DamageMax: 10, Armor: 50, PickpocketLootID: 22, SkinLootID: 42, TrainerType: 2, TrainerClass: 8}
+	return lyraCreatureFields{Name: "Forest keeper", Subname: "Watch", DisplayID: 100, Level: 10, Health: 250, FactionTemplate: 35, NPCFlags: 129, UnitFlags: 0x2000040, CreatureType: 7, CreatureFamily: 1, TypeFlags: 4, Rank: 1, Scale: 1.25, BaseAttackTimeMS: 2000, MoneyMin: 1, MoneyMax: 12, MaxLevel: 12, MaxLevelHealth: 320, AggroRange: 17, DamageMin: 5, DamageMax: 10, Armor: 50, PickpocketLootID: 22, SkinLootID: 42, TrainerType: 2, TrainerClass: 8,
+		TrainerRace: 4, TrainerSpell: 17, MountDisplayID: 2404, Aura1: 11, Aura2: 12, Aura3: 13, Aura4: 14,
+		DamageSchool: 2, ImmunityFlags: 114, SpawnSpellID: 133, Traits: 0x80000001}
 }
 
 func creatureTableForTest(t *testing.T, rows ...any) stdb.Table {
@@ -61,7 +63,7 @@ func TestLyraCreatureMapping(t *testing.T) {
 		t.Fatalf("rows: %+v %v", rows, err)
 	}
 	record := lyraCreatureRecord(5200500, want)
-	for col, v := range map[string]string{"name": "Forest keeper", "subname": "Watch", "level_min": "10", "level_max": "12", "health_min": "250", "health_max": "320", "faction": "35", "type": "7", "pet_family": "1", "gold_min": "1", "gold_max": "12", "base_attack_time": "2000", "skinning_loot_id": "42", "damage_min": "5", "damage_max": "10", "armor": "50"} {
+	for col, v := range map[string]string{"name": "Forest keeper", "subname": "Watch", "level_min": "10", "level_max": "12", "health_min": "250", "health_max": "320", "faction": "35", "type": "7", "pet_family": "1", "gold_min": "1", "gold_max": "12", "base_attack_time": "2000", "skinning_loot_id": "42", "damage_min": "5", "damage_max": "10", "armor": "50", "trainer_race": "4", "trainer_spell": "17", "mount_display_id": "2404", "damage_school": "2", "spawn_spell_id": "133"} {
 		if record.Values[col] != v {
 			t.Errorf("%s = %q, want %q", col, record.Values[col], v)
 		}
@@ -77,7 +79,7 @@ func TestLyraCreatureMapping(t *testing.T) {
 	}
 	for _, col := range record.Columns {
 		switch col.Name {
-		case "unit_flags", "type_flags", "static_flags1", "health_multiplier", "equipment_id", "spell_list_id", "pickpocket_loot_id":
+		case "auras", "aura_1", "immunity_flags", "traits", "unit_flags", "type_flags", "static_flags1", "health_multiplier", "equipment_id", "spell_list_id", "pickpocket_loot_id":
 			t.Errorf("unsupported editable field %s", col.Name)
 		case "name":
 			if col.Kind != "text" || col.MaxLen != 255 {
@@ -110,6 +112,7 @@ type creatureRealmTest struct {
 	displays []lyraCreatureDisplay
 	spells   []lyraCreatureSpell
 	cast     *lyraSomeSpell
+	listID   uint32
 	calls    [][]lyraCreatureEdit
 }
 
@@ -133,6 +136,15 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 					lyraCreatureFields
 				}{5200500, state.fields})
 			case strings.Contains(query, "FROM game_creature_display"):
+				if strings.Contains(query, "WHERE display_id") && !strings.Contains(query, fmt.Sprintf("AND id < %d", lyracore.CreatureGUID(0))) {
+					t.Errorf("model lookup includes spawn metadata: %s", query)
+				}
+				if !strings.Contains(query, "WHERE display_id") {
+					rows = append(rows, map[string]any{
+						"id": lyracore.CreatureGUID(lyracore.PackCreatureGUID(5200500, 1)), "entry": 5200500,
+						"display_id": 300, "weight": 0, "scale": 2, "gender": 0, "bounding_radius": 0.6,
+					})
+				}
 				for i, d := range state.displays {
 					if strings.Contains(query, "WHERE display_id") && !strings.Contains(query, fmt.Sprintf("= %d ", d.DisplayID)) {
 						continue
@@ -142,6 +154,15 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 						Entry uint32 `json:"entry"`
 						lyraCreatureDisplay
 					}{i + 1, 5200500, d})
+				}
+			case strings.Contains(query, "FROM game_creature_spell_list_slot"):
+				if !strings.HasSuffix(query, "WHERE list_id = 901") {
+					t.Errorf("wrong list: %s", query)
+				}
+				rows = append(rows, map[string]int{"slot": 7, "spell_id": 116}, map[string]int{"slot": 2, "spell_id": 17})
+			case strings.Contains(query, "FROM game_creature_spell_list"):
+				if state.listID != 0 {
+					rows = append(rows, map[string]uint32{"list_id": state.listID})
 				}
 			case strings.Contains(query, "FROM game_creature_spell"):
 				for i, s := range state.spells {
@@ -184,6 +205,8 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 				}
 			case e.Spells != nil:
 				state.spells = e.Spells.Spells
+			case e.SpellLink != nil:
+				state.listID = e.SpellLink.ListID
 			case e.Cast != nil:
 				state.cast = e.Cast.SpellID
 			default:
@@ -210,6 +233,9 @@ func TestLyraCreatureSaveFreshRowAndDisplays(t *testing.T) {
 		t.Fatalf("no-op: %v %+v", err, state.calls)
 	}
 	state.fields.AggroRange = 77
+	state.fields.Aura4 = 1234
+	want := state.fields
+	want.Name, want.DisplayID, want.Scale = "Changed", 200, 2
 	displaysMu.Lock()
 	displaysCache["test"] = []DisplayEntry{{ID: 1}}
 	displaysMu.Unlock()
@@ -223,10 +249,10 @@ func TestLyraCreatureSaveFreshRowAndDisplays(t *testing.T) {
 	if len(state.calls) != 1 || len(state.calls[0]) != 2 {
 		t.Fatalf("not one transaction: %+v", state.calls)
 	}
-	if state.fields.AggroRange != 77 || state.fields.Name != "Changed" || state.fields.DisplayID != 200 || state.fields.Scale != 2 {
+	if state.fields != want {
 		t.Fatalf("fields: %+v", state.fields)
 	}
-	if state.displays[0].Gender != 2 || state.displays[0].BoundingRadius != 0.7 || state.displays[1].Weight != 3 {
+	if len(state.displays) != 2 || state.displays[0].Gender != 2 || state.displays[0].BoundingRadius != 0.7 || state.displays[1].Weight != 3 {
 		t.Fatalf("lost display fields: %+v", state.displays)
 	}
 	displaysMu.Lock()
@@ -272,6 +298,30 @@ func TestLyraCreatureDisplaysImporterRules(t *testing.T) {
 	}
 }
 
+func TestLyraCreatureDisplayKeepsSlotMetadata(t *testing.T) {
+	realm, state := newCreatureRealmTest(t)
+	state.displays[1].DisplayID = state.displays[0].DisplayID
+	want := state.displays[1]
+	want.Scale = 2
+	if _, err := SaveLyraCreature(realm, "", 5200500, map[string]string{"display_scale2": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if state.displays[1] != want {
+		t.Fatalf("changed metadata: %+v", state.displays)
+	}
+}
+
+func TestLyraCreaturePlainDefaults(t *testing.T) {
+	realm, state := newCreatureRealmTest(t)
+	if _, err := CreateLyraCreature(realm, 0, "Plain"); err != nil {
+		t.Fatal(err)
+	}
+	want := lyraCreatureFields{Name: "Plain", DisplayID: 49, Level: 1, MaxLevel: 1, Health: 100, MaxLevelHealth: 100, FactionTemplate: 35, CreatureType: 7, Scale: 1, BaseAttackTimeMS: 2000, DamageMin: 1, DamageMax: 2, AggroRange: 20}
+	if state.fields != want {
+		t.Fatalf("plain creature: %+v", state.fields)
+	}
+}
+
 func TestLyraCreatureCopy(t *testing.T) {
 	realm, state := newCreatureRealmTest(t)
 	state.spells = []lyraCreatureSpell{{133, 10, 0, 0}, {17, 20, 3, 0}}
@@ -289,6 +339,46 @@ func TestLyraCreatureCopy(t *testing.T) {
 	}
 	if len(state.calls) != 2 || state.calls[0][0].Create == nil || state.calls[1][2].Displays == nil {
 		t.Fatal(state.calls)
+	}
+}
+
+func TestLyraCreatureImportedSpells(t *testing.T) {
+	realm, state := newCreatureRealmTest(t)
+	state.listID = 901
+	checkImported := func() {
+		t.Helper()
+		got, err := ReadLyraCreatureSpells(realm, 5200500)
+		if err != nil || got.ListID != 901 || got.Flat || got.Unavailable == "" || !reflect.DeepEqual(got.Spells, []CreatureSpell{{Spell: 17}, {Spell: 116}}) {
+			t.Fatalf("imported list: %+v %v", got, err)
+		}
+	}
+	checkImported()
+	for _, spells := range [][]CreatureSpell{nil, {{Spell: 133}}} {
+		if _, err := SaveLyraCreatureSpells(realm, 5200500, spells); Refused(err) == nil || len(state.calls) != 0 {
+			t.Fatalf("accepted replacement of an imported list: %v", err)
+		}
+	}
+	if _, err := CreateLyraCreature(realm, 42, "Copy"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(state.calls[1])
+	if !strings.Contains(string(b), `"setCreatureSpellList":{"creature_entry":5200500,"list_id":901,"slots":[]}`) {
+		t.Fatalf("copy did not link the imported list: %s", b)
+	}
+	for _, custom := range []bool{false, true} {
+		if custom {
+			state.spells = []lyraCreatureSpell{{133, 7, 1, 25}}
+		} else {
+			state.cast = &lyraSomeSpell{133}
+		}
+		got, err := ReadLyraCreatureSpells(realm, 5200500)
+		if err != nil || !got.Flat || (got.Unavailable != "") != custom || len(got.Spells) != 1 || got.Spells[0].Spell != 133 {
+			t.Fatalf("flat override: %+v %v", got, err)
+		}
+		if _, err := SaveLyraCreatureSpells(realm, 5200500, nil); err != nil {
+			t.Fatal(err)
+		}
+		checkImported()
 	}
 }
 
@@ -335,7 +425,7 @@ func TestLyraCreatureSpellMappingAndJSON(t *testing.T) {
 }
 
 func TestLyraCreatureReducerJSONAndRefusals(t *testing.T) {
-	const fields = `{"name":"Forest keeper","subname":"Watch","display_id":100,"level":10,"health":250,"faction_template":35,"npc_flags":129,"unit_flags":33554496,"creature_type":7,"creature_family":1,"type_flags":4,"rank":1,"scale":1.25,"base_attack_time_ms":2000,"money_min":1,"money_max":12,"max_level":12,"max_level_health":320,"aggro_range":17,"damage_min":5,"damage_max":10,"armor":50,"pickpocket_loot_id":22,"skin_loot_id":42,"trainer_type":2,"trainer_class":8}`
+	const fields = `{"name":"Forest keeper","subname":"Watch","display_id":100,"level":10,"health":250,"faction_template":35,"npc_flags":129,"unit_flags":33554496,"creature_type":7,"creature_family":1,"type_flags":4,"rank":1,"scale":1.25,"base_attack_time_ms":2000,"money_min":1,"money_max":12,"max_level":12,"max_level_health":320,"aggro_range":17,"damage_min":5,"damage_max":10,"armor":50,"pickpocket_loot_id":22,"skin_loot_id":42,"trainer_type":2,"trainer_class":8,"trainer_race":4,"trainer_spell":17,"mount_display_id":2404,"aura_1":11,"aura_2":12,"aura_3":13,"aura_4":14,"damage_school":2,"immunity_flags":114,"spawn_spell_id":133,"traits":2147483649}`
 	for _, tt := range []struct {
 		edit lyraCreatureEdit
 		want string

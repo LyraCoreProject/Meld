@@ -111,3 +111,14 @@ test("a spawn's right-click menu selects it and lists its actions, Focus before 
 	assert.equal(t.spawnLayer.get('object/9'), undefined)
 	editor.selectedSpawn = null
 })
+
+test('a Realm paste drops the pool without requesting an entry from the world database', async () => {
+	const actions = new SpawnActions(host([tab([])]))
+	ui.realm = true
+	try {
+		const ids = await actions.pasteIds({ creatures: 0, objects: 0, pools: true })
+		assert.equal(ids.pool(), 0)
+	} finally {
+		ui.realm = false
+	}
+})

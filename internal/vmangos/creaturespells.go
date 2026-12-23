@@ -40,6 +40,7 @@ func (s CreatureSpell) values() []int {
 
 // ListID is zero for no spells; Unavailable makes a realm list read-only.
 type CreatureSpells struct {
+	Flat        bool   `json:"flat,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
 	ListID      int    `json:"listId"`
 	Name        string `json:"name"`

@@ -111,6 +111,7 @@ export const EDITOR_PREF_WRITES = ['itemSort', 'itemSortDesc', 'itemPatch'] as c
 
 /** What the main page publishes to an editor window: the preferences it reads. */
 export interface EditorView {
+	realm: boolean
 	prefs: EditorPrefs
 	/** The spawn selected on the map, which the quest editor's Givers tab offers as a giver (#914). */
 	spawn: vmangos.WorldSpawn | null

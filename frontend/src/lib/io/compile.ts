@@ -6,7 +6,8 @@ import { PART_CHARS, sendInParts } from './inParts'
 import { refuseGuestExport } from '../session/shared.svelte'
 import type { Engine } from '../engine/Engine'
 import { editor, prefs, setStatus, ui } from '../state/editor.svelte'
-import { withRealmSaving, withSaving } from '../state/saving'
+import { realmSQL, realmTerrain } from '../ui/realm'
+import { realmSaves, withRealmSaving, withSaving } from '../state/saving'
 import { cachedPending } from './regionKey'
 import { floatsToBase64 } from './base64'
 import { mapToTiles } from './vmangosExport'
@@ -78,6 +79,7 @@ async function compileSpawns(engine: Engine): Promise<CompileSpawns> {
 		return saved.note ? { note: ` ${saved.note}`, saved: saved.wrote, live: saved.live, failed: false } : noSpawns
 	} catch (err) {
 		console.error(err)
+		if (realmSaves()) return { ...noSpawns, failed: true, note: ` Realm spawn save did not finish. ${err}` }
 		return { note: ` The spawn edits were not saved (${err}), so the server was left alone.`, saved: false, live: false, failed: true }
 	}
 }
@@ -98,6 +100,7 @@ const SPAWN_SQL_CORES: Record<typeof prefs.exportCore, { title: string; suffix: 
  * core Preferences › Compile and export › Spawn SQL for picks (#894, AzerothCore #1073, CMaNGOS TBC #1076).
  */
 export function exportSpawnSql(engine: Engine) {
+	if (realmSaves()) return setStatus(realmSQL, 8000)
 	if (refuseGuestExport(engine)) return
 	return guarded('Export spawn SQL', async () => {
 		const b = editor.regionBlock
@@ -217,7 +220,9 @@ function spawnNote() {
  */
 export function compileRegion(engine: Engine, target: CompileTarget) {
 	if (refuseGuestExport(engine)) return
-	const label = target === 'client' ? 'Compiling to the client' : target === 'server' ? 'Compiling to the server' : 'Compiling to the client and server'
+	const realm = realmSaves()
+	if (realm && target === 'server') return setStatus(realmTerrain, 10000)
+	const label = target === 'client' ? 'Compiling to the client' : target === 'server' ? 'Compiling to the server' : realm ? 'Compiling client files and saving Realm spawns' : 'Compiling to the client and server'
 	return guarded('Compile region', () =>
 		withSaving(label, async () => {
 			const region = engine.activeRegion()
@@ -256,15 +261,16 @@ export function compileRegion(engine: Engine, target: CompileTarget) {
 			}
 			const left = res.skipped ?? []
 			const leftTiles = left.length ? ` ${countOf(left.length, 'changed tile was', 'changed tiles were')} left out (unticked in File › Review Changes…) and still ${left.length === 1 ? 'waits' : 'wait'}.` : ''
-			const server = await VmangosPath()
-			// The spawns need the server folder (it holds the database's settings); without one they wait.
-			const spawns = target === 'all' && server ? await compileSpawns(engine) : noSpawns
+			const server = realm ? '' : await VmangosPath()
+			// Compile All also saves a spawn-only edit, even when no tile changed.
+			const spawns = target === 'all' && (realm || server) ? await compileSpawns(engine) : noSpawns
 			if (!res.patch) {
 				// Compile works on the open tab: another region with edits says where they are.
 				const others = engine.otherEditedRegions()
 				const elsewhere = others.length ? ` ${others.join(', ')} ${others.length === 1 ? 'was' : 'were'} edited since the last compile: Compile works on the open tab, so switch to it.` : ''
 				const rebuild = target === 'all' && server && res.mapId >= 0 ? " Compile to Server rebuilds the server's map data of the region anyway." : ''
-				const nothing = left.length ? `Nothing of ${name} was written to the client.` : `Nothing changed in ${name} since the last compile, so the patch and the game were left alone.`
+				const nothing =
+					realm && !left.length ? 'No client tiles changed.' : left.length ? `Nothing of ${name} was written to the client.` : `Nothing changed in ${name} since the last compile, so the patch and the game were left alone.`
 				setStatus(`${nothing}${leftTiles}${elsewhere}${spawns.note}${restartNote(spawns)}${rebuild}`, 10000)
 				return
 			}
@@ -284,6 +290,10 @@ export function compileRegion(engine: Engine, target: CompileTarget) {
 					: `${verb} ${res.changed} of ${res.tiles} tiles of ${name} for the client (${res.patch})${unchanged ? `, ${unchanged} unchanged` : ''}${outside}.`) +
 				leftTiles +
 				applyNote(res)
+			if (realm) {
+				setStatus(`${realmTerrain}${spawns.note} ${wrote}`, 15000)
+				return
+			}
 			// Only a continent of the client has map data to rebuild this way, and only when a tile changed.
 			const rebuildable = !!server && res.mapId >= 0 && !!res.changedTiles?.length
 			if (target === 'client') {
@@ -336,6 +346,7 @@ async function compileServer(engine: Engine, region: RegionBlock, name: string) 
  * for the client (File › New World) it publishes that map to CMaNGOS instead (#1037).
  */
 export function compileCmangos(engine: Engine) {
+	if (realmSaves()) return setStatus(realmTerrain, 10000)
 	if (refuseGuestExport(engine)) return
 	if (engine.activeVmangos()) return publishCmangosMap(engine)
 	return guarded('Compile to CMaNGOS', () =>

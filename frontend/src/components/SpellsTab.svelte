@@ -21,13 +21,17 @@
 	const rows = new RowList<vmangos.CreatureSpell[]>({
 		empty: [],
 		read: async () => {
-			const c = await ReadCreatureSpells(entry)
-			list = c
+			const requested = entry
+			if (realm) list = null
+			const c = await ReadCreatureSpells(requested)
+			if (entry === requested) list = c
 			// Plain objects, which the state proxies (a class instance it would not), so an edit in place shows and counts.
 			return (c.spells ?? []).map((s): vmangos.CreatureSpell => ({ ...s }))
 		},
 	})
 	rows.follow(() => entry)
+	const locked = $derived(!!list?.unavailable || (realm && (!list || rows.loading)))
+	const clearing = $derived(list?.flat && rows.rows.length === 0)
 	$effect(() => {
 		dirty = rows.dirty
 	})
@@ -59,7 +63,7 @@
 			if (r.listId !== before) onsaved(r.listId)
 			const n = spells.length
 			await rows.load()
-			const what = n ? `${n} ${n === 1 ? 'spell' : 'spells'} in list ${r.listId}` : 'no spells'
+			const what = n ? `${n} ${n === 1 ? 'spell' : 'spells'} in list ${r.listId}` : realm ? 'cleared the spell override' : 'no spells'
 			setStatus(`Saved the spells of creature ${entry} (${what}). ${r.live ? 'Live now.' : SERVER_RELOADS}${r.skipped?.length ? ` Not written: ${r.skipped.join('; ')}.` : ''}`, 10000)
 		})
 	}
@@ -134,16 +138,22 @@
 </script>
 
 <div class="spells">
-	{#if realm}<p>
+	{#if realm && !locked}<p>
 			The first spell is the fallback cast. With multiple spells, the first has priority 10; the others have priority 20 and require their aura to be missing on self. Timing, target, chance and cast flags are not available.
 		</p>{/if}
+	{#if list?.flat}<p>Clearing these spells restores the imported list if this creature has one.</p>{/if}
 	{#if list?.unavailable}<p>{list.unavailable}</p>{/if}
 	{#if rows.error}<p class="error">{rows.error}</p>{/if}
 
 	<div class="head">
 		<h3>Casts in combat{rows.rows.length ? ` (${rows.rows.length} of ${SLOTS})` : ''}</h3>
-		<button disabled={!!list?.unavailable || !rows.dirty || rows.saving} onclick={revert}>Revert</button>
-		<button class="active" disabled={!!list?.unavailable || !rows.dirty || rows.saving} onclick={save}>{rows.saving ? 'Saving…' : rows.dirty ? 'Save spells' : 'Saved'}</button>
+		{#if list?.flat && rows.rows.length}
+			<button disabled={rows.saving || rows.loading} onclick={() => (rows.rows = [])}>Clear spells</button>
+		{/if}
+		{#if !locked || clearing}
+			<button disabled={!rows.dirty || rows.saving} onclick={revert}>Revert</button>
+			<button class="active" disabled={!rows.dirty || rows.saving} onclick={save}>{rows.saving ? 'Saving…' : rows.dirty ? 'Save spells' : 'Saved'}</button>
+		{/if}
 	</div>
 	{#if list && list.listId > 0 && list.shared > 1}
 		<p class="warn">Spell list {list.listId} is shared with {list.shared - 1} other {list.shared === 2 ? 'creature' : 'creatures'}. Saving gives this creature its own copy and leaves theirs as they are.</p>
@@ -152,7 +162,11 @@
 	{/if}
 	{#if rows.loading}
 		<p class="dim">Loading the spells…</p>
-	{:else if rows.rows.length === 0}
+	{:else if realm && !list}
+		<button onclick={revert}>Retry loading spells</button>
+	{:else if clearing}
+		<p class="dim">Save to clear the spell override, or revert to keep it.</p>
+	{:else if rows.rows.length === 0 && !locked}
 		<p class="dim">No spells yet. Find spells below and click one to add it; saving gives the creature a spell list.</p>
 	{:else}
 		<ol class="list">
@@ -167,9 +181,9 @@
 							<span class="dim">{s.spell}</span>
 						</div>
 						<div class="row-actions">
-							<button title="Move up" disabled={!!list?.unavailable || i === 0} onclick={() => (rows.rows = moveRow(rows.rows, i, -1))}>↑</button>
-							<button title="Move down" disabled={!!list?.unavailable || i === rows.rows.length - 1} onclick={() => (rows.rows = moveRow(rows.rows, i, 1))}>↓</button>
-							<button disabled={!!list?.unavailable} title="Remove" onclick={() => (rows.rows = removeRow(rows.rows, i))}>✕</button>
+							<button title="Move up" disabled={locked || i === 0} onclick={() => (rows.rows = moveRow(rows.rows, i, -1))}>↑</button>
+							<button title="Move down" disabled={locked || i === rows.rows.length - 1} onclick={() => (rows.rows = moveRow(rows.rows, i, 1))}>↓</button>
+							<button disabled={locked} title="Remove" onclick={() => (rows.rows = removeRow(rows.rows, i))}>✕</button>
 						</div>
 					</div>
 					{#if ref?.text}<p class="text">{ref.text}</p>{/if}
@@ -214,10 +228,12 @@
 		</ol>
 	{/if}
 
-	<h3>Add spells</h3>
-	<div class="add">
-		<SpellPicker memoryKey="creature" start="npc" height={0} onpick={add} disabled={!!list?.unavailable || rows.rows.length >= SLOTS} title={rows.rows.length >= SLOTS ? `The list is full (${SLOTS} spells)` : 'Add it to the creature'} />
-	</div>
+	{#if !locked}
+		<h3>Add spells</h3>
+		<div class="add">
+			<SpellPicker memoryKey="creature" start="npc" height={0} onpick={add} disabled={rows.rows.length >= SLOTS} title={rows.rows.length >= SLOTS ? `The list is full (${SLOTS} spells)` : 'Add it to the creature'} />
+		</div>
+	{/if}
 </div>
 
 {#snippet param(s: vmangos.CreatureSpell, key: 'targetParam1' | 'targetParam2', label: string)}
