@@ -295,3 +295,37 @@ test('after a lost reply a new creature with no patrol keeps its path pending on
 		restore()
 	}
 })
+
+test('an unreachable Realm keeps the creature edit for the next save without reloading', async () => {
+	const layer = new SpawnLayer()
+	layer.set([creature(7, 100)])
+	const batches: vmangos.SpawnEdit[][] = []
+	let reads = 0
+	const { doc, engine, restore } = fixture(layer, {
+		ApplySpawnEdits: async (_map: string, _x: number, _y: number, _size: number, edits: vmangos.SpawnEdit[]) => {
+			batches.push(edits)
+			if (batches.length === 1) return { spawnRefused: 'The Realm is not reachable.' }
+			return { live: true, added: 0, changed: 1, deleted: 0 }
+		},
+		LoadSpawns: async () => {
+			reads++
+			return [{ ...creature(7, 100), x: 8 }]
+		},
+	})
+	try {
+		doc.history.push(spawnChange(layer, 'monster/7', { x: 8 }, 'Move')!)
+		await saveSpawns(engine)
+		assert.match(ui.status, /Realm is not reachable/)
+		assert.equal(reads, 0)
+		assert.equal(layer.canEdit(), true)
+		assert.equal(layer.editCount(), 1)
+		assert.equal(doc.history.position, 1)
+		await saveSpawns(engine)
+		assert.equal(reads, 1)
+		assert.equal(batches.length, 2)
+		assert.equal(batches[1][0].spawn.x, 8)
+		assert.equal(layer.editCount(), 0)
+	} finally {
+		restore()
+	}
+})

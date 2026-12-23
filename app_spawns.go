@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -258,15 +259,7 @@ func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.Sp
 		}
 		res, err := vmangos.ApplyLyraSpawnEdits(realm, dataDir, mapName, x, y, size, edits)
 		keepSpawnRecord(mapName, ".json", res.SQL)
-		// Distinguish an explicit refusal (including validation before the call)
-		// from a lost response. A rejected bridge promise could mean a commit, and so
-		// could a proxy's 502 or 504.
-		var response *stdb.HTTPError
-		refused := errors.As(err, &response) && (response.StatusCode < 500 || response.StatusCode == stdb.ReducerFailedStatus)
-		if err != nil && (res.SQL == "" || refused) {
-			return vmangos.Result{Live: true, SpawnRefused: err.Error()}, nil
-		}
-		return res, err
+		return lyraSpawnResult(res, err)
 	}
 	server, dataDir, err := a.serverForWrite()
 	if err != nil {
@@ -282,6 +275,28 @@ func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.Sp
 	}
 	keepSpawnRecord(mapName, ".sql", res.SQL)
 	return res, vmangos.ApplySQL(server, res.SQL)
+}
+
+// A refused or unsent batch stays pending in the editor. Only reject the bridge
+// call when the reducer might have committed, so the editor reloads before retrying.
+func lyraSpawnResult(res vmangos.Result, err error) (vmangos.Result, error) {
+	if err == nil {
+		return res, nil
+	}
+	// The reducer argument is recorded before dialing. A failed connection
+	// cannot have delivered it, even when the dial went through a proxy.
+	var op *net.OpError
+	var dns *net.DNSError
+	if errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect") || errors.As(err, &dns) {
+		return vmangos.Result{Live: true, SpawnRefused: "The Realm is not reachable. Your spawn edits are still pending. Check the connection and save again."}, nil
+	}
+	// Validation and both lookups precede the reducer. After that, a proxy's
+	// 502 or 504, like a read timeout, can hide a successful write.
+	var response *stdb.HTTPError
+	if res.SQL == "" || errors.As(err, &response) && (response.StatusCode < 500 || response.StatusCode == stdb.ReducerFailedStatus) {
+		return vmangos.Result{Live: true, SpawnRefused: err.Error()}, nil
+	}
+	return res, err
 }
 
 // keepSpawnRecord keeps what a spawn save ran in <user cache>/Meld/spawn-sql; nothing for none.
