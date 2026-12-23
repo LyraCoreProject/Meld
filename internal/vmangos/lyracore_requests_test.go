@@ -5,14 +5,30 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"Meld/internal/lyracore"
 )
 
 // Each key is a reducer and each value is its HTTP argument array, as in stdb.Client.Call.
-// Another _test.go file can add a reducer in init with lyraRequests[name] = []any{edits}.
-var lyraRequests = map[string]any{}
-
+// Spell edits are not here: LyraCore's importer writes them, and Meld sends them on unchanged.
 func TestLyraCoreRequests(t *testing.T) {
 	const entry = 5200500
+	creature := Spawn{Kind: Creature, GUID: lyracore.PackCreatureGUID(entry, 1), Entry: entry, X: 1, Y: 2, Z: 3, RespawnMin: 300}
+	patrol := creature
+	patrol.Path = []PathPoint{{X: 4, Y: 5, Z: 6, WaitMs: 200, O: 1.5, WanderDistance: 2, ScriptID: 8, SourcePoint: 9}}
+	object := Spawn{Kind: GameObject, GUID: 2, Entry: 1731, X: 7, Y: 8, Z: 9}
+	spawns, _, err := lyraEdits([]Edit{
+		{Spawn: object, Created: true},
+		{Spawn: object, Original: &object},
+		{Spawn: object, Deleted: true},
+		{Spawn: creature, Created: true},
+		{Spawn: patrol, Original: &creature},
+		{Spawn: creature, Deleted: true},
+	}, map[int]uint8{object.GUID: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	vendor, _, err := lyraVendorEdit(entry, []VendorItem{{Item: 25, MaxCount: 3, Condition: 7}})
 	if err != nil {
 		t.Fatal(err)
@@ -45,10 +61,10 @@ func TestLyraCoreRequests(t *testing.T) {
 		creatures = append(creatures, edits...)
 	}
 
+	lyraRequests := map[string]any{}
+	lyraRequests["operator_apply_spawn_edits"] = []any{spawns}
 	lyraRequests["operator_apply_item_edits"] = []any{items}
 	lyraRequests["operator_apply_creature_edits"] = []any{creatures}
-	// The importer owns the compiled schema. Capture the raw edits that actually crossed HTTP.
-	lyraRequests["operator_apply_spell_edits"] = []any{lyraSpellRoundTrip(t)}
 	got, err := json.MarshalIndent(lyraRequests, "", "  ")
 	if err != nil {
 		t.Fatal(err)

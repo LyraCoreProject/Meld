@@ -3,10 +3,8 @@ package vmangos
 import (
 	"encoding/json"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -260,58 +258,4 @@ func TestLyraEditsRefuseOverOneCall(t *testing.T) {
 func jsonUint(v uint64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-// TestApplyLyraSpawnEditsLive moves a Northshire creature a yard through the realm's operator
-// reducer, reads it back at its new place and moves it back. It runs only with LYRA_URL,
-// LYRA_TOKEN_FILE (the Operator's token) and WOW_DIR set, against a realm whose spawns may change.
-func TestApplyLyraSpawnEditsLive(t *testing.T) {
-	url, file, wow := os.Getenv("LYRA_URL"), os.Getenv("LYRA_TOKEN_FILE"), os.Getenv("WOW_DIR")
-	if url == "" || file == "" || wow == "" {
-		t.Skip("LYRA_URL, LYRA_TOKEN_FILE and WOW_DIR not set")
-	}
-	token, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	realm, err := lyracore.Open(lyracore.Settings{URL: url, Token: string(token)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := filepath.Join(wow, "Data")
-	find := func(guid int) *WorldSpawn {
-		spawns, err := ReadLyraSpawns(realm, data, "Azeroth", 32, 48, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i := range spawns {
-			if spawns[i].GUID == guid || (guid == 0 && spawns[i].Kind == KindMonster && len(spawns[i].Waypoints) == 0) {
-				return &spawns[i]
-			}
-		}
-		return nil
-	}
-	orig := find(0)
-	if orig == nil {
-		t.Fatal("Northshire has no idle monster")
-	}
-	moved := *orig
-	moved.X++
-	res, err := ApplyLyraSpawnEdits(realm, data, "Azeroth", 32, 48, 1, []SpawnEdit{{Spawn: moved, Original: orig}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		back := *orig
-		if _, err := ApplyLyraSpawnEdits(realm, data, "Azeroth", 32, 48, 1, []SpawnEdit{{Spawn: back, Original: &moved}}); err != nil {
-			t.Errorf("moving %s back: %v", orig.Name, err)
-		}
-	}()
-	if res.Changed != 1 || !res.Live {
-		t.Fatalf("result %+v", res)
-	}
-	now := find(orig.GUID)
-	if now == nil || math.Abs(float64(now.X-moved.X)) > 0.01 {
-		t.Fatalf("%s %d is at %+v after the move, want x %v", orig.Name, orig.GUID, now, moved.X)
-	}
 }
