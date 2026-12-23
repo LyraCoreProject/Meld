@@ -338,8 +338,9 @@ func lyraObject(s Spawn, state uint8) lyraObjectFields {
 		Orientation: float32(s.O), State: state, Rotation0: float32(q[0]), Rotation1: float32(q[1]), Rotation2: float32(q[2]), Rotation3: float32(q[3])}
 }
 
-// lyraWanderYD is the wander distance the realm gives a creature Meld creates.
-const lyraWanderYD = 5
+// lyraWanderYD is how far a creature Meld creates wanders: its row stores 0, for which the realm
+// uses its own radius (WANDER_RADIUS in module/src/creatures/ai.rs).
+const lyraWanderYD = 6
 
 // lyraUnsupported names spawn changes Meld cannot write to a LyraCore realm.
 func lyraUnsupported(e Edit) []string {
