@@ -3,6 +3,9 @@
 	import Modal from './Modal.svelte'
 	import { setStatus, ui } from '../lib/state/editor.svelte'
 	import { LyraCore, SetLyraCore } from '../lib/wails/App'
+	import { engineRef } from '../lib/state/engineRef'
+	import { reloadAllSpawns, unsavedSpawnRegions } from '../lib/io/region'
+	import { databaseEditorOpen } from '../lib/io/external'
 	import { setRealmSaves } from '../lib/state/saving'
 
 	const close = () => (ui.dialog = null)
@@ -31,12 +34,22 @@
 	})
 
 	async function save(nextUrl: string) {
+		const engine = engineRef.current
+		if (engine && unsavedSpawnRegions(engine).length) {
+			error = 'Save or revert pending spawn edits before changing the Realm.'
+			return
+		}
+		if (databaseEditorOpen() || ui.lifts || ui.transports || ui.flightPaths) {
+			error = 'Close the database and route editors before changing the Realm.'
+			return
+		}
 		busy = true
 		error = ''
 		try {
 			await SetLyraCore(nextUrl, token, database)
 			setRealmSaves(nextUrl !== '')
-			setStatus(nextUrl ? `Connected to the LyraCore realm at ${nextUrl}. Reopen a region to load its spawns.` : 'Cleared the LyraCore realm.')
+			if (engine) reloadAllSpawns(engine)
+			setStatus(nextUrl ? `Connected to the LyraCore realm at ${nextUrl}.` : 'Cleared the LyraCore realm.')
 			close()
 		} catch (e) {
 			error = String(e)

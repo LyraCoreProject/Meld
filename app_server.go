@@ -35,8 +35,12 @@ func (a *App) serverSession() (game.Session, error) {
 	if externalOn() {
 		return game.Session{}, errExternal
 	}
+	server, err := a.vmangosFolder()
+	if err != nil {
+		return game.Session{}, err
+	}
 	a.cfgMu.Lock()
-	s := game.Session{ServerRoot: a.cfg.VmangosPath, Login: a.cfg.Login, Run: vmangos.OSRunner{}, Log: a.logStep}
+	s := game.Session{ServerRoot: server, Login: a.cfg.Login, Run: vmangos.OSRunner{}, Log: a.logStep}
 	a.cfgMu.Unlock()
 	if s.ServerRoot == "" {
 		return s, errors.New("no VMaNGOS server folder is set (Edit › Preferences › Folders)")
@@ -90,5 +94,9 @@ func (a *App) controlServer(do func(game.Session) error) error {
 		return errors.New("the server is already being started or stopped")
 	}
 	defer a.serverControl.Store(false)
+	// A Realm could have been selected between serverSession and the reservation.
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	return do(s)
 }

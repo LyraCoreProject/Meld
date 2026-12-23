@@ -5,7 +5,7 @@
 	import { fileLine, groupCount, groupFiles, spawnLine } from '../lib/io/changeList'
 	import { seamWarnings, spawnItem, spawnTies, tileItem } from '../lib/io/leaveOut'
 	import { copyToClipboard } from '../lib/ui/clipboard'
-	import { setStatus } from '../lib/state/editor.svelte'
+	import { setStatus, ui } from '../lib/state/editor.svelte'
 	import type { vmangos } from '../lib/wails/models'
 
 	// The Changes window (#959): the client files and world database rows that Compile, Save Spawns or
@@ -112,13 +112,16 @@
 
 <Modal title={view?.title ? `Changes: ${view.title}` : 'Changes'} width={640} {onclose}>
 	{#if loading && !view}
-		<p class="dim">Building the files and the SQL as the write would…</p>
+		<p class="dim">{ui.realm ? 'Checking the client files and spawn edits…' : 'Building the files and the SQL as the write would…'}</p>
 	{:else if error}
 		<p class="bad">The changes could not be listed: {error}</p>
 	{:else if view}
 		{#each view.notes as n (n)}<p class="dim">{n}</p>{/each}
 		{#if view.tickable && (view.files.length || view.spawns.length)}
-			<p class="dim">Untick a tile or spawn to leave it out of Compile, Save Spawns and Export Spawn SQL: it stays pending until ticked again. The map's layout and horizon are always written.</p>
+			<p class="dim">
+				{ui.realm ? 'Untick a tile to leave it out of Compile. It stays pending until ticked again.' : 'Untick a tile or spawn to leave it out of Compile, Save Spawns and Export Spawn SQL: it stays pending until ticked again.'} The map's
+				layout and horizon are always written.
+			</p>
 		{/if}
 		{#if anyLeft}<p class="warn">Some items are unticked and will be left out of the next write.</p>{/if}
 		{#if nothing}

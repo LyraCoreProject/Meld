@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { realmObjects } from '../lib/ui/realm'
 	import { untrack } from 'svelte'
 	import { idMenu, idOf } from '../lib/ui/copyId'
 	import { editor, setStatus, ui } from '../lib/state/editor.svelte'
@@ -79,7 +80,7 @@
 	// Opening another object reads its template and picks the first tab.
 	const ed = new TemplateEditor<{ key: string | null; entry: number }, vmangos.TemplateRecord>({
 		id: (t) => `${t.key}|${t.entry}`,
-		entry: (t) => t.entry,
+		entry: (t) => (ui.realm ? 0 : t.entry),
 		read: ReadObject,
 		clear: () => (ui.objectEditor = null),
 		dirty: () => lootDirty || questsDirty || soundsDirty || pagesDirty,
@@ -465,7 +466,7 @@
 			{/if}
 		{/snippet}
 		{#snippet actions()}
-			<button onclick={askImport} title="Read game objects, with their quests and contents, from an SQL script into the world database">Import…</button>
+			{#if !ui.realm}<button onclick={askImport} title="Read game objects, with their quests and contents, from an SQL script into the world database">Import…</button>{/if}
 			{#if record}
 				<button onclick={exportObject} title="Write this object, with its quests and contents, to an SQL script">Export…</button>
 				<button disabled={ed.saving} onclick={place} title="Place this object in the region">Place in world</button>
@@ -531,7 +532,7 @@
 
 			<section class="right">
 				<nav class="tabs">
-					{#if !spawn}<button class:on={tab === 'find'} onclick={() => (tab = 'find')}>Find object</button>{/if}
+					{#if !spawn && !ui.realm}<button class:on={tab === 'find'} onclick={() => (tab = 'find')}>Find object</button>{/if}
 					{#if spawn}<button class:on={tab === 'spawn'} onclick={() => (tab = 'spawn')}>This spawn</button>{/if}
 					{#if record}<button class:on={tab === 'object'} onclick={() => (tab = 'object')}>Object</button>{/if}
 					{#if record}<button class:on={tab === 'use'} onclick={() => (tab = 'use')}>What it does</button>{/if}
@@ -540,7 +541,7 @@
 					{#if record}<button class:on={tab === 'sounds'} onclick={() => (tab = 'sounds')}>Sounds{soundsDirty ? ' (1)' : ''}</button>{/if}
 					{#if record}<button class:on={tab === 'contents'} onclick={() => (tab = 'contents')}>Contents</button>{/if}
 					{#if record}<button class:on={tab === 'quests'} onclick={() => (tab = 'quests')}>Quests{questsDirty ? ' (1)' : ''}</button>{/if}
-					<button class:on={tab === 'new'} onclick={startNew}>New object</button>
+					{#if !ui.realm}<button class:on={tab === 'new'} onclick={startNew}>New object</button>{/if}
 				</nav>
 
 				<div class="scroll">
@@ -586,6 +587,7 @@
 						</ul>
 						{#if matches.length > LIMIT}<p class="dim">Showing {LIMIT} of {matches.length}. Narrow the search to see the rest.</p>{/if}
 					{:else if tab === 'spawn' && spawn}
+						{#if ui.realm}<p class="dim">{realmObjects}</p>{/if}
 						<h3>Which object</h3>
 						<p class="dim">
 							Now {spawn.name} (entry {spawn.entry}). Pick another to turn this spawn into it: an undo step, saved with the region's spawns{spawn.pool ? '. The other spawns of its pool stay as they are' : ''}.
@@ -619,8 +621,8 @@
 						</ul>
 						{#if matches.length > LIMIT}<p class="dim">Showing {LIMIT} of {matches.length}. Narrow the search to see the rest.</p>{/if}
 						<h3>This spawn</h3>
-						<SpawnFields s={spawn} onswitch={switchTo} />
-						<p class="dim hint">Changes to this spawn are undo steps and are saved with the region's spawns (File › Save Spawns to Database…).</p>
+						<SpawnFields s={spawn} realm={ui.realm} onswitch={switchTo} />
+						<p class="dim hint">Changes to this spawn are undo steps and are saved with the region's spawns (File › {ui.realm ? 'Save Spawns to Realm…' : 'Save Spawns to Database…'}).</p>
 					{:else if tab === 'display' && record}
 						<p class="dim">
 							{Number(values.displayId) > 0 ? `Now display ${values.displayId}${templateModel ? `: ${templateModel}` : ', which has no model'}.` : 'No display yet: it is invisible in the game.'}

@@ -31,6 +31,7 @@ import { formatPortCoords } from './portCoords'
 import { areaName, loadAreas } from '../wow/areas'
 import { main, vmangos } from '../wails/models'
 import { EventsOn } from '../wails/runtime'
+import { realmTerrain } from '../ui/realm'
 import { compileRegion, regionName, regionUncompiled } from './compile'
 import type { ServerAction } from './serverMenu'
 
@@ -146,9 +147,10 @@ export function watchBenillaBuild(): () => void {
  * Opens the chosen game client now, logged in with the saved Game Login. With a saved character, it
  * enters the world where the camera is, when the open map is in the client.
  */
-export async function launchGame(engine: Engine | null, opts: { anyway?: boolean } = {}) {
+export async function launchGame(engine: Engine | null, opts: { anyway?: boolean; compiled?: boolean } = {}) {
 	if (!hasBackend()) return
 	if (engine && refuseGuestExport(engine)) return
+	const note = opts.compiled && ui.realm ? ' ' + realmTerrain : ''
 	const game = ui.gameClient === 'benilla' ? 'Benilla' : 'World of Warcraft'
 	// The game shows the client's tiles: an open region with edits they lack asks first (#214).
 	if (engine && !opts.anyway && (await uncompiledName(engine))) {
@@ -159,13 +161,13 @@ export async function launchGame(engine: Engine | null, opts: { anyway?: boolean
 		const spot = engine ? await engine.playerSpot() : null
 		if (!spot) {
 			await LaunchGame()
-			setStatus(`Starting ${game}…`, 4000)
+			setStatus(`Starting ${game}…${note}`, note ? 15000 : 4000)
 			return
 		}
 		// Placing the character can wait for the server to log it out.
 		setStatus(`Starting ${game}…`, 20000)
 		const placed = await LaunchGameAt(spot as vmangos.CharacterSpot)
-		setStatus(placed ? `Starting ${game} with ${placed} where the camera is…` : `Starting ${game}…`, 5000)
+		setStatus((placed ? `Starting ${game} with ${placed} where the camera is…` : `Starting ${game}…`) + note, note ? 15000 : 5000)
 	} catch (e) {
 		setStatus(`The game didn't start: ${e}`, 8000)
 	}
@@ -191,7 +193,7 @@ async function uncompiledName(engine: Engine): Promise<string> {
 export async function compileAndLaunch(engine: Engine) {
 	await compileRegion(engine, 'client')
 	if (await uncompiledName(engine)) return
-	await launchGame(engine, { anyway: true })
+	await launchGame(engine, { anyway: true, compiled: true })
 }
 
 /**

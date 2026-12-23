@@ -4,7 +4,8 @@ import { guarded } from './backend'
 import { refuseGuestExport } from '../session/shared.svelte'
 import type { Engine } from '../engine/Engine'
 import { editor, setStatus, ui } from '../state/editor.svelte'
-import { savingDetail, startSaving } from '../state/saving'
+import { realmPublish } from '../ui/realm'
+import { realmSaves, savingDetail, startSaving } from '../state/saving'
 import { mapToTiles, type ExportObject } from './vmangosExport'
 import { TILE_SIZE, teleportCommand, wmoOnlyTiles } from './portCoords'
 import { maskBytes } from '../terrain/tileMask'
@@ -45,6 +46,7 @@ export type PublishInput = { spec: vmangos.MapSpec; dir: string; notes: string[]
  * can't: the map isn't one, or a WMO-only map lacks its building. The Changes window (#959) builds the same.
  */
 export function publishInput(engine: Engine): PublishInput | string {
+	if (realmSaves()) return realmPublish
 	const ref = engine.activeVmangos()
 	if (!ref) return 'Only a map made for the client publishes this way. Make one with File › New World…'
 	const input = engine.exportInput()
@@ -157,7 +159,7 @@ export function publishCmangosMap(engine: Engine) {
  * players are disconnected. Other maps just save.
  */
 export function saveOrPublish(engine: Engine, saveAs = false) {
-	if (!saveAs && engine.activeVmangos() && !refuseGuestExport(engine)) {
+	if (!realmSaves() && !saveAs && engine.activeVmangos() && !refuseGuestExport(engine)) {
 		ui.dialog = 'publish'
 		return
 	}

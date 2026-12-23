@@ -36,7 +36,7 @@
 
 <footer class="status">
 	<!-- A message holds the slot for its few seconds; then the current tool's hint shows (#238). -->
-	<span class="msg" role="status" title={hintTitle} onmouseenter={(e) => (hintTitle = ui.status === 'Ready' ? (e.currentTarget.textContent ?? '').replace(/\s+/g, ' ').trim() : '')}>
+	<span class="msg" role="status" title={ui.realm && ui.status !== 'Ready' ? ui.status : hintTitle} onmouseenter={(e) => (hintTitle = ui.status === 'Ready' ? (e.currentTarget.textContent ?? '').replace(/\s+/g, ' ').trim() : '')}>
 		{#if ui.status === 'Ready'}<ToolHint />{:else}{ui.status}{/if}
 	</span>
 	<span class="cell">
@@ -73,7 +73,7 @@
 		<span class="cell waiting" title="Meld's patch holds them once the game is closed; the game reads them when it starts again.">Close the game to apply {waiting} client {waiting === 1 ? 'file' : 'files'}</span>
 	{/if}
 	{#if ui.spawnChanges > 0}
-		<button class="cell changes" onclick={() => (ui.dialog = 'saveSpawns')} title="Unsaved changes to the region's creatures and game objects: File › Save Spawns to Database…">
+		<button class="cell changes" onclick={() => (ui.dialog = 'saveSpawns')} title={ui.realm ? 'File › Save Spawns to Realm…' : "Unsaved changes to the region's creatures and game objects: File › Save Spawns to Database…"}>
 			{ui.spawnChanges} spawn {ui.spawnChanges === 1 ? 'change' : 'changes'}
 		</button>
 	{/if}

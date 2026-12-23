@@ -308,3 +308,21 @@ test('Game › Build Benilla shows once a Benilla folder is chosen, and names th
 	assert.deepEqual(labels({ path: '/b', building: true, step: 'wgpu' }), ['Building Benilla… (wgpu)'])
 	assert.equal(disabled(makeCtx({ ui: { benilla: { path: '/b', built: false, building: true, step: '', error: '' } } }).build(), 'Game', 'Building Benilla…'), true)
 })
+
+test('Realm menus explain unsupported writes and keep client compile and spawn saves available', () => {
+	const ctx = makeCtx({ ui: { realm: true, spawnChanges: 1 }, editor: { regionBlock: { x: 1, y: 1, size: 1 } }, prefs: { exportCore: 'cmangos-classic' } })
+	const menus = ctx.build()
+	for (const [menu, labels] of Object.entries({
+		File: ['Compile to Server', 'Compile to CMaNGOS Server', 'Start Server', 'Stop Server', 'Restart Server', 'Connect to External Database…', 'Export Spawn SQL…'],
+		Tools: ['Game Objects…', 'Quests…', 'Characters and Accounts…'],
+		World: ['Zones…', 'Portals and Area Triggers…', 'Graveyards…', 'Flight Paths…', 'Transports (Boats and Zeppelins)…', 'Lifts and Elevators…'],
+	})) {
+		for (const label of labels) {
+			const action = item(menus, menu, label)
+			assert.ok(action.kind === 'action' && action.disabled && action.title?.includes('Realm'), label)
+		}
+	}
+	for (const label of ['Compile All', 'Compile to Client', 'Save Spawns to Realm…']) assert.equal(disabled(menus, 'File', label), false)
+	ctx.ui.realm = false
+	assert.equal(disabled(ctx.build(), 'World', 'Zones…'), false)
+})
