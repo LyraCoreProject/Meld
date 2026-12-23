@@ -338,6 +338,9 @@ func lyraObject(s Spawn, state uint8) lyraObjectFields {
 		Orientation: float32(s.O), State: state, Rotation0: float32(q[0]), Rotation1: float32(q[1]), Rotation2: float32(q[2]), Rotation3: float32(q[3])}
 }
 
+// lyraWanderYD is the wander distance the realm gives a creature Meld creates.
+const lyraWanderYD = 5
+
 // lyraUnsupported names spawn changes Meld cannot write to a LyraCore realm.
 func lyraUnsupported(e Edit) []string {
 	s, orig := e.Spawn, e.Original
@@ -349,6 +352,13 @@ func lyraUnsupported(e Edit) []string {
 	if e.Created && s.Kind == Creature && s.RespawnMax != 0 && s.RespawnMax != s.RespawnMin {
 		note("copied respawn range (only the minimum is sent)")
 	}
+	if e.Created && s.Kind == GameObject && s.RespawnMax != 0 {
+		note("respawn time (its template's is used)")
+	}
+	// The Original of a brushed or pasted spawn already holds its wander distance.
+	if e.Created && s.Kind == Creature && s.MovementType == 1 && math.Abs(s.WanderDistance-lyraWanderYD) > 1e-3 {
+		note(fmt.Sprintf("wander distance (the realm uses %d yards)", lyraWanderYD))
+	}
 	if orig == nil {
 		return out
 	}
@@ -356,7 +366,7 @@ func lyraUnsupported(e Edit) []string {
 		note("scale")
 	}
 	if s.Kind != Creature {
-		if s.RespawnMin != orig.RespawnMin || s.RespawnMax != orig.RespawnMax {
+		if !e.Created && (s.RespawnMin != orig.RespawnMin || s.RespawnMax != orig.RespawnMax) {
 			note("game object respawn time")
 		}
 		return out
@@ -367,7 +377,7 @@ func lyraUnsupported(e Edit) []string {
 	if s.Display != orig.Display || s.Equipment != orig.Equipment || s.StandState != orig.StandState || s.EmoteState != orig.EmoteState || s.SheathState != orig.SheathState {
 		note("look (display, equipment or pose)")
 	}
-	if math.Abs(s.WanderDistance-orig.WanderDistance) > 1e-3 {
+	if !e.Created && math.Abs(s.WanderDistance-orig.WanderDistance) > 1e-3 {
 		note("wander distance")
 	}
 	if s.Leader != orig.Leader || s.FollowDist != orig.FollowDist || s.FollowAngle != orig.FollowAngle {

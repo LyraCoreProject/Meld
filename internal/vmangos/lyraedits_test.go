@@ -251,6 +251,22 @@ func TestLyraEditsReportUnsupportedFields(t *testing.T) {
 	}
 }
 
+func TestLyraEditsReportLostValuesOfNewSpawns(t *testing.T) {
+	brushed := Spawn{Kind: Creature, GUID: 1 << 48, Entry: 299, MovementType: 1, WanderDistance: 12}
+	usual := brushed
+	usual.WanderDistance = lyraWanderYD
+	chest := Spawn{Kind: GameObject, GUID: 1 << 48, Entry: 1731, RespawnMin: 60, RespawnMax: 90}
+	for _, c := range []struct {
+		spawn Spawn
+		want  string
+	}{{brushed, "wander distance"}, {usual, ""}, {chest, "respawn time"}} {
+		_, res := lyraJSON(t, []Edit{{Spawn: c.spawn, Original: &c.spawn, Created: true}}, nil)
+		if c.want == "" && len(res.Skipped) != 0 || c.want != "" && (len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0], c.want)) {
+			t.Errorf("want %q, skipped %q", c.want, res.Skipped)
+		}
+	}
+}
+
 func TestLyraEditsRefuseOverOneCall(t *testing.T) {
 	var edits []Edit
 	for i := range lyraMaxEdits + 1 {

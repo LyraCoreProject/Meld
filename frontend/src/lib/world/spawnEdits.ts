@@ -308,8 +308,9 @@ export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: numbe
 		y,
 		z,
 		orientation,
-		respawnSecs: 300,
-		respawnMaxSecs: 300,
+		// A Realm uses the template's delay, so none is claimed here.
+		respawnSecs: ui.realm ? 0 : 300,
+		respawnMaxSecs: ui.realm ? 0 : 300,
 		display: t.display,
 		ownDisplay: false,
 		ownEquipment: false,
