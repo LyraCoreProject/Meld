@@ -43,23 +43,31 @@ func readLyraItems(realm *lyracore.Realm, where string) ([]lyraItemRow, error) {
 	return lyraItemRows(table)
 }
 
-func readLyraItem(realm *lyracore.Realm, entry int) (lyraItemFields, error) {
-	rows, err := readLyraItems(realm, fmt.Sprintf(" WHERE entry = %d", entry))
+// Keep the raw row beside the editable fields so a copy can check the settings
+// the Realm retains only on updates, without reading the source twice.
+func readLyraItem(realm *lyracore.Realm, entry int) (lyraItemRow, stdb.Table, error) {
+	table, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT * FROM game_item_template WHERE entry = %d", entry))
 	if err != nil {
-		return lyraItemFields{}, err
+		return lyraItemRow{}, table, err
 	}
-	if len(rows) != 1 {
-		return lyraItemFields{}, fmt.Errorf("the realm has no item %d", entry)
+	rows, err := lyraItemRows(table)
+	if err != nil {
+		return lyraItemRow{}, table, err
 	}
-	return rows[0].Fields, nil
+	if len(rows) != 1 || int(rows[0].Entry) != entry {
+		return lyraItemRow{}, table, fmt.Errorf("the realm has no item %d", entry)
+	}
+	return rows[0], table, nil
 }
 
 func ReadLyraItemTemplate(realm *lyracore.Realm, entry int) (TemplateRecord, error) {
-	f, err := readLyraItem(realm, entry)
+	row, _, err := readLyraItem(realm, entry)
 	if err != nil {
 		return TemplateRecord{}, err
 	}
-	return lyraItemRecord(entry, f), nil
+	record := lyraItemRecord(entry, row.Fields)
+	record.Realm = true
+	return record, nil
 }
 
 func ReadLyraItem(realm *lyracore.Realm, entry int) (map[string]string, error) {
@@ -108,13 +116,13 @@ func applyLyraItemEdits(realm *lyracore.Realm, edits []lyraItemEdit, res Result)
 }
 
 func SaveLyraItem(realm *lyracore.Realm, entry int, values map[string]string) (Result, error) {
-	current, err := readLyraItem(realm, entry)
+	row, _, err := readLyraItem(realm, entry)
 	if err != nil {
 		return Result{}, err
 	}
-	fields, skipped, err := lyraItemChanges(current, values)
+	fields, skipped, err := lyraItemChanges(row.Fields, values)
 	res := Result{Live: true, Skipped: skipped}
-	if err != nil || fields == current {
+	if err != nil || fields == row.Fields {
 		return res, err
 	}
 	res.Changed = 1
@@ -139,17 +147,83 @@ func createLyraItem(realm *lyracore.Realm, fields lyraItemFields) (int, error) {
 	return int(entry), nil
 }
 
+type ItemCreation struct {
+	Entry   int      `json:"entry"`
+	Omitted []string `json:"omitted,omitempty"`
+}
+
 func CreateLyraItem(realm *lyracore.Realm, base int, name string) (int, error) {
-	fields := newLyraItem(name)
-	if base != 0 {
-		var err error
-		fields, err = readLyraItem(realm, base)
-		if err != nil {
-			return 0, err
-		}
-		fields.Name = name
+	result, err := CreateLyraItemWithReport(realm, base, name)
+	return result.Entry, err
+}
+
+// CreateLyraItemWithReport reports omissions from the very row used for the copy.
+// UpdateItem retains these columns on the server. CreateItem defaults them, and
+// SetItemUse and SetItemWrapper require an entry that CreateItem doesn't return.
+func CreateLyraItemWithReport(realm *lyracore.Realm, base int, name string) (ItemCreation, error) {
+	if base == 0 {
+		entry, err := createLyraItem(realm, newLyraItem(name))
+		return ItemCreation{Entry: entry}, err
 	}
-	return createLyraItem(realm, fields)
+	source, table, err := readLyraItem(realm, base)
+	if err != nil {
+		return ItemCreation{}, err
+	}
+	omitted, err := lyraItemCopyOmissions(realm, table, source)
+	if err != nil {
+		return ItemCreation{}, err
+	}
+	source.Fields.Name = name
+	entry, err := createLyraItem(realm, source.Fields)
+	return ItemCreation{Entry: entry, Omitted: omitted}, err
+}
+
+func lyraItemCopyOmissions(realm *lyracore.Realm, table stdb.Table, source lyraItemRow) ([]string, error) {
+	var omitted []string
+	add := func(present bool, label string) {
+		if present {
+			omitted = append(omitted, label)
+		}
+	}
+	var gift uint64
+	err := table.Each(func(r *stdb.Row) error {
+		var rates, categories bool
+		for i := 1; i <= 5; i++ {
+			slot := strconv.Itoa(i)
+			if r.Int("spellcharges_"+slot) != 0 {
+				return refuse("", "Cannot copy item %d. The realm cannot keep spell charges on a new item, so the copy would have unlimited uses.", source.Entry)
+			}
+			rates = rates || r.Float("spellppmrate_"+slot) != 0
+			categories = categories || r.Uint("spellcategory_"+slot) != 0
+		}
+		add(r.Uint("damage_school") != 0, "damage school")
+		add(rates, "spell proc rates")
+		add(categories, "spell cooldown categories")
+		add(r.Uint("lock_id") != 0, "lock")
+		add(r.Uint("money_min") != 0 || r.Uint("money_max") != 0, "money")
+		add(r.Uint("required_spell") != 0, "required spell")
+		add(r.Uint("required_honor_rank") != 0, "required honor rank")
+		add(r.Uint("duration_secs") != 0, "duration")
+		add(r.Uint("extra_flags") != 0, "extra flags")
+		gift = r.Uint("wrapped_gift")
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Wrapping paper can use an imported gift when there is no template override.
+	const wrapperFlag = 0x200
+	if gift == 0 && source.Fields.ItemFlags&wrapperFlag != 0 {
+		wrappers, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT gift_entry FROM game_item_wrapper WHERE entry = %d", source.Entry))
+		if err != nil {
+			return nil, err
+		}
+		if err := wrappers.Each(func(r *stdb.Row) error { gift = r.Uint("gift_entry"); return nil }); err != nil {
+			return nil, err
+		}
+	}
+	add(gift != 0, "wrapped gift")
+	return omitted, nil
 }
 
 func ListLyraItemKinds(realm *lyracore.Realm) ([]ItemKind, error) {

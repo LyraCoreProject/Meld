@@ -71,6 +71,7 @@ export type ImportedCharacter = V2<M.ImportedCharacter>
 export type Inventory = V2<M.Inventory>
 export type InventoryItem = V2<M.InventoryItem>
 export type InventoryTemplate = V2<M.InventoryTemplate>
+export type ItemCreation = V2<M.ItemCreation>
 export type ItemDeletePlan = V2<M.ItemDeletePlan>
 export type ItemDisplayEntry = V2<M.ItemDisplayEntry>
 export type ItemImport = V2<M.ItemImport>

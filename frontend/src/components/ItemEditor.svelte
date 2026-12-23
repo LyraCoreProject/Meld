@@ -274,7 +274,7 @@
 	let newName = $state('')
 	let startFrom = $state<'kind' | 'blank' | 'copy'>('kind')
 	let creating = $state(false)
-	let copySource = $state<{ entry: number; name: string; kind: string } | null>(null)
+	let copySource = $state<{ entry: number; name: string; kind: string; realm: boolean } | null>(null)
 	const isNew = $derived(target?.entry === -1)
 
 	let kinds = $state<vmangos.ItemKind[]>([])
@@ -297,7 +297,7 @@
 	function startNew() {
 		if (isNew) return
 		ed.leave(() => {
-			copySource = record ? { entry: record.entry, name: saved.name ?? '', kind: `${saved.class}|${saved.subclass}|${saved.inventory_type}` } : null
+			copySource = record ? { entry: record.entry, realm: !!record.realm, name: saved.name ?? '', kind: `${saved.class}|${saved.subclass}|${saved.inventory_type}` } : null
 			startFrom = 'kind'
 			// The kind of the item that was open, when the database has it.
 			if (copySource) {
@@ -330,8 +330,10 @@
 				made = ` with the usual basics of ${kindName(picked).toLowerCase()} items: give it its damage or armour, stats, level and price.`
 			} else {
 				const base = startFrom === 'copy' && copySource ? copySource.entry : 0
-				entry = await CreateItem(base, name)
+				const result = await CreateItem(base, name)
+				entry = result.entry
 				made = base ? `, a copy of ${copySource?.name}.` : '. Pick its look on the right.'
+				if (result.omitted?.length) made += ` The realm left out ${result.omitted.join(', ')}.`
 			}
 			newName = ''
 			forgetItems([entry])
@@ -702,7 +704,10 @@
 							{/if}
 							<label class="check"><input type="radio" bind:group={startFrom} value="blank" /> A blank item (common junk, no look)</label>
 							{#if copySource}
-								<label class="check"><input type="radio" bind:group={startFrom} value="copy" /> A copy of {copySource.name} (item {copySource.entry}): its look, stats and effects</label>
+								<label class="check"><input type="radio" bind:group={startFrom} value="copy" /> A copy of {copySource.name} (item {copySource.entry}){copySource.realm ? '' : ': its look, stats and effects'}</label>
+								{#if copySource.realm}
+									<p class="dim">The realm copies the look, basic stats and spells. Some settings reset. Items with spell charges cannot be copied because the copy would have unlimited uses.</p>
+								{/if}
 							{/if}
 						</fieldset>
 						<button class="active" disabled={!newName.trim() || creating || (startFrom === 'kind' && !picked)} onclick={create}>{creating ? 'Making…' : 'Make item'}</button>

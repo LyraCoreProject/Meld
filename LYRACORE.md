@@ -127,8 +127,14 @@ if submitted. Vendor `incrtime` and `itemflags` have no realm equivalent. The Sh
 tab sends each offer’s condition through `setConditionalVendorOffers`. Enter zero to clear it.
 The same item can appear under different conditions.
 
-New items copy all fields of a base item or use common junk defaults, including stack and buy count
-1 and unrestricted playable masks. New items of a kind take the supported usual values and median
+A copy keeps the base item's 58 Operator fields except for its new name. The realm preserves the
+other template fields only on updates. Meld refuses copies with any nonzero spell charges because
+zero would grant unlimited uses. It reports any damage school, spell proc rates, cooldown categories,
+lock, money, required spell or honor rank, duration, extra flags and wrapped gift left behind.
+The separate use and wrapper edits require an entry that creation does not return.
+
+Blank items use common junk defaults, including stack and buy count 1 and unrestricted playable
+masks. New items of a kind take the supported usual values and median
 delay and durability from realm items of that kind. The realm allocates entries in 5,200,500 through
 5,999,999. Since the reducer returns no entry, Meld reads the highest entry in that range after
 creation. Another Operator can create between the call and that read; the realm's create log is
@@ -222,8 +228,9 @@ The realm checks that the faction exists. It allocates entries in
 5,200,500 through 5,999,999. Meld reads the highest entry in that range, with the same concurrent
 creation limitation as items. A second transaction copies the displays and flat spells and
 links the base's imported spell list with `setCreatureSpellList` and empty `slots`, leaving
-shared rows intact. Failure reports the already-created entry. Death and pickpocket loot are
-not copied. Skinning keeps its shared list reference. The Loot tab edits conditions on death, pickpocket and shared skinning rows.
+shared rows intact. Failure reports the already-created entry. Copies keep the shared skinning
+list reference and money. They omit death and pickpocket loot and shop offers. Mana, movement
+speeds, leash range and the flag for calling guards use realm defaults. The Loot tab edits conditions on death, pickpocket and shared skinning rows.
 Zero clears a condition. Lists with equal chances are read-only because the replacement API
 would reset their distribution. There is no creature delete operation.
 
