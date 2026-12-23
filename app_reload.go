@@ -12,7 +12,7 @@ func (a *App) reloadWorld(save string, entries ...int) {
 	if len(cmds) == 0 && restart == "" {
 		return
 	}
-	if externalOn() {
+	if a.LyraCore().URL != "" || externalOn() {
 		// The local world server doesn't read the external database (#856).
 		return
 	}

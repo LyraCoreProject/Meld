@@ -49,6 +49,9 @@ func (a *App) SetCmangosPath(path string) error {
 // "servermaps:done" carries an error message, or nothing. It shares the VMaNGOS rebuild's busy flag,
 // since both read the patch and their world servers are both mangosd.exe.
 func (a *App) UpdateCMaNGOSServer(mapID int) (err error) {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if !a.serverBusy.CompareAndSwap(false, true) {
 		return errServerBusy
 	}
@@ -96,6 +99,9 @@ func (a *App) UpdateCMaNGOSServer(mapID int) (err error) {
 // It runs in the background as PublishVmangosMap does: "publish:log" events, then "publish:done" with
 // an error message, or nothing. It shares the server rebuild's busy flag.
 func (a *App) PublishCMaNGOSMap(m vmangos.MapSpec) (sqlPath string, err error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	if !a.serverBusy.CompareAndSwap(false, true) {
 		return "", errServerBusy
 	}

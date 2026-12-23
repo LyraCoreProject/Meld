@@ -879,6 +879,9 @@ var errExternalDisplay = errors.New("a display of its own goes into the server f
 // server's copy of the table, which it checks a template's display against. The template is not
 // changed: the game object editor points it at the new display, saved with Save object.
 func (a *App) OwnObjectDisplay(display int) (OwnDisplay, error) {
+	if a.LyraCore().URL != "" {
+		return OwnDisplay{}, errLyraUnsupported
+	}
 	if externalOn() {
 		return OwnDisplay{}, errExternalDisplay
 	}
@@ -889,9 +892,7 @@ func (a *App) OwnObjectDisplay(display int) (OwnDisplay, error) {
 	if err != nil {
 		return OwnDisplay{}, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	if a.sandboxed() {
 		// The probes' throwaway client: the server's tables are the real ones, so they are left alone.
 		server = ""
@@ -946,9 +947,7 @@ func (a *App) ListDisplays() ([]vmangos.DisplayEntry, error) {
 	} else if realm != nil {
 		return vmangos.ListLyraDisplays(realm, dataDir)
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return nil, err
@@ -959,9 +958,7 @@ func (a *App) ListDisplays() ([]vmangos.DisplayEntry, error) {
 // ListObjectDisplays lists every game object display with a model and the objects that use it, for
 // the game object editor's display picker. The world database is optional, as for ListDisplays.
 func (a *App) ListObjectDisplays() ([]vmangos.DisplayEntry, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return nil, err

@@ -1,15 +1,20 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"Meld/internal/vmangos"
 )
 
 // writerDirArg maps each function that writes into a client's Data folder to the position of the
@@ -87,6 +92,7 @@ func TestNoTestWritesRealClient(t *testing.T) {
 func TestGuardCatchesRealClientWrite(t *testing.T) {
 	bad := `package x
 import ("os"; "testing")
+ 
 func TestA(t *testing.T) {
 	dir := os.Getenv("WOW_DIR")
 	dataDir, _ := wow.ResolveDataDir(dir)
@@ -111,6 +117,7 @@ func TestCreatedGUIDLive(t *testing.T) {
 }`
 	good := `package x
 import ("os"; "testing")
+ 
 func TestA(t *testing.T) {
 	read := os.Getenv("WOW_DIR")
 	out := t.TempDir()
@@ -310,4 +317,113 @@ func assignsPendingRoot(body *ast.BlockStmt) bool {
 		return !found
 	})
 	return found
+}
+
+// A binding that reads the config directly bypasses the Realm guard. Check
+// all desktop sources, including platform-specific files and config aliases.
+func TestVMaNGOSFolderReadsGoThroughGuard(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := token.NewFileSet()
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(set, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, _ := decl.(*ast.FuncDecl)
+			if fn != nil && path == "app.go" && fn.Name.Name == "vmangosFolder" {
+				continue
+			}
+			writes := map[ast.Expr]bool{}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if x.Tok == token.ASSIGN {
+						for _, lhs := range x.Lhs {
+							writes[lhs] = true
+						}
+					}
+				case *ast.CallExpr:
+					// Calls to the guarded public getter are fine.
+					writes[x.Fun] = true
+				case *ast.SelectorExpr:
+					if x.Sel.Name == "VmangosPath" && !writes[x] {
+						t.Errorf("%s: read the folder through vmangosFolder", set.Position(x.Pos()))
+					}
+					if id, ok := x.X.(*ast.Ident); ok && id.Name == "vmangos" && (x.Sel.Name == "SetExternal" || x.Sel.Name == "External") && path != "app_external.go" {
+						t.Errorf("%s: route external database access through app_external.go", set.Position(x.Pos()))
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+func TestRealmIgnoresServerSettings(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		a := &App{}
+		a.cfg.VmangosPath = t.TempDir()
+		a.cfg.WowPath = t.TempDir()
+		a.cfg.ExternalConf = filepath.Join(t.TempDir(), "missing.conf")
+		if session {
+			a.lyraSession = &lyraSession{url: "realm", tokenFile: filepath.Join(t.TempDir(), "missing")}
+		} else {
+			a.cfg.LyraCore.URL = "realm"
+		}
+		a.runSQL = func(_, _ string) error { t.Fatal("attempted SQL"); return nil }
+		if a.VmangosPath() != "" || a.hasDB("") || a.ExternalDatabaseInfo().Conf != "" || a.worldRunning() {
+			t.Fatal("Realm exposed the local server or external database")
+		}
+		if s, err := a.gameSession(); err != nil || s.ServerRoot != "" {
+			t.Fatalf("game session: server %q, error %v", s.ServerRoot, err)
+		}
+		if st := a.ServerStatus(); st.Available || st.Reason != errLyraUnsupported.Error() {
+			t.Fatalf("server controls: %+v", st)
+		}
+		w := httptest.NewRecorder()
+		a.serveNavTile(w, httptest.NewRequest(http.MethodGet, "/wow/navtile", nil))
+		if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "LyraCore") {
+			t.Fatalf("nav tile: %d %s", w.Code, w.Body)
+		}
+		for name, call := range map[string]func() error{
+			"folder":        func() error { return a.SetVmangosPath("missing") },
+			"read external": func() error { _, err := a.ReadExternalDatabase(a.cfg.ExternalConf); return err },
+			"connect":       func() error { _, err := a.ConnectExternalDatabase(a.cfg.ExternalConf); return err },
+			"start":         a.StartServer, "stop": a.StopServer, "restart": a.RestartServer,
+			"SOAP":             a.EnableSoap,
+			"level":            func() error { _, err := a.SetCharacterLevel(1); return err },
+			"mail":             func() error { _, err := a.MailItem(1, 1); return err },
+			"accounts":         func() error { _, err := a.ListAccounts(); return err },
+			"characters":       func() error { _, err := a.ListCharacters(1); return err },
+			"delete character": func() error { _, err := a.DeleteCharacter(1); return err },
+			"zones":            func() error { _, err := a.SaveAreas(nil, nil); return err },
+			"import zones":     func() error { _, err := a.ImportAreas(""); return err },
+			"portals":          func() error { _, err := a.SaveAreaTriggers(nil, nil); return err },
+			"import portals":   func() error { _, err := a.ImportAreaTriggers(""); return err },
+			"flights":          func() error { _, err := a.SaveTaxi(vmangos.TaxiEdit{}); return err },
+			"import flights":   func() error { _, err := a.ImportTaxi(""); return err },
+			"graveyards":       func() error { _, err := a.SaveGraveyards(nil, nil); return err },
+			"object display":   func() error { _, err := a.OwnObjectDisplay(1); return err },
+			"compile":          func() error { return a.UpdateRegionServer(1, nil) },
+			"publish":          func() error { return a.PublishVmangosMap(vmangos.MapSpec{}) },
+			"compile CMaNGOS":  func() error { return a.UpdateCMaNGOSServer(1) },
+			"publish CMaNGOS":  func() error { _, err := a.PublishCMaNGOSMap(vmangos.MapSpec{}); return err },
+		} {
+			if err := call(); !errors.Is(err, errLyraUnsupported) {
+				t.Errorf("%s (session %t): got %v, want %v", name, session, err, errLyraUnsupported)
+			}
+		}
+		a.lyraSession = nil
+		a.cfg.LyraCore.URL = ""
+		if a.VmangosPath() == "" {
+			t.Fatal("forgot saved folder")
+		}
+	}
 }

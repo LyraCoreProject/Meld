@@ -22,9 +22,9 @@ func (a *App) gameSession() (game.Session, error) {
 	if err != nil {
 		return game.Session{}, err
 	}
+	server := a.VmangosPath()
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
-	server := a.cfg.VmangosPath
 	if externalOn() {
 		// The local server is not the one in use (#856): nothing is placed in, closed or read from it.
 		server = ""
@@ -284,7 +284,7 @@ func (a *App) LaunchGameAt(spot vmangos.CharacterSpot) (string, error) {
 // LyraCore realm set, the realm moves it (operator_teleport_character); a logged-out character then
 // enters there at its next login.
 func (a *App) PlayHere(spot vmangos.CharacterSpot) (string, error) {
-	if externalOn() {
+	if a.LyraCore().URL == "" && externalOn() {
 		return "", errExternal
 	}
 	sess, err := a.gameSession()
@@ -329,6 +329,9 @@ type GameCharacterInfo struct {
 // consoleSession is the session the character test actions send their commands in: it fails, saying
 // why, when there is no character or server, the world server isn't running or its SOAP console is off.
 func (a *App) consoleSession() (game.Session, error) {
+	if a.LyraCore().URL != "" {
+		return game.Session{}, errLyraUnsupported
+	}
 	if externalOn() {
 		return game.Session{}, errExternal
 	}
@@ -461,6 +464,9 @@ func (a *App) SetGameLogin(account, password, character string) error {
 // mangosd.conf and, when the world server runs, restarts it (the conf is read only at its start),
 // which kicks anyone in the game. The editor asks the owner first (the soapOff dialog, #270).
 func (a *App) EnableSoap() error {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if externalOn() {
 		return errExternal
 	}

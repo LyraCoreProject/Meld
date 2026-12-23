@@ -16,7 +16,11 @@ import (
 // walkable-ground view's server mode (vmangos.NavTile), 404 when the server has none there and 412
 // when no VMaNGOS folder is set. Unexported, so Wails doesn't bind it.
 func (a *App) serveNavTile(w http.ResponseWriter, r *http.Request) {
-	server := a.VmangosPath()
+	server, err := a.vmangosFolder()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusPreconditionFailed)
+		return
+	}
 	if server == "" {
 		http.Error(w, "no VMaNGOS folder is set", http.StatusPreconditionFailed)
 		return
@@ -177,9 +181,7 @@ func (a *App) SaveRegion(edit vmangos.RegionEdit) (vmangos.RegionResult, error) 
 	if err != nil || len(files) == 0 {
 		return res, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	if server != "" && res.MapID >= 0 {
 		// Before the write, as it makes the patch newer than the server's map data.
 		res.TilesCurrent = vmangos.ServerMapsCurrent(server, uint32(res.MapID), dataDir)
@@ -260,6 +262,9 @@ var errServerBusy = errors.New("the server's map data is being rebuilt")
 // background: progress arrives as "servermaps:log" events and "servermaps:done" carries an error
 // message, or nothing.
 func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if !a.serverBusy.CompareAndSwap(false, true) {
 		return errServerBusy
 	}
@@ -276,9 +281,7 @@ func (a *App) UpdateRegionServer(mapID int, tiles []string) (err error) {
 	if err != nil {
 		return err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	if server == "" {
 		return errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}
@@ -327,6 +330,9 @@ func (a *App) WriteMinimapTiles(mapDir string, tiles []vmangos.MinimapTile) (str
 // (which holds the patch open on Windows) and to stop the world server (which holds its map data), and
 // the author starts them again.
 func (a *App) PublishVmangosMap(m vmangos.MapSpec) (err error) {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if !a.serverBusy.CompareAndSwap(false, true) {
 		return errServerBusy
 	}
@@ -343,9 +349,7 @@ func (a *App) PublishVmangosMap(m vmangos.MapSpec) (err error) {
 	if err != nil {
 		return err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	if server == "" {
 		return errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}

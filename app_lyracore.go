@@ -94,6 +94,14 @@ func (a *App) SetLyraCore(url, token, database string) error {
 	}
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
+	if url != "" {
+		if externalOn() {
+			return errors.New("disconnect the external database before choosing a LyraCore realm")
+		}
+		if a.serverBusy.Load() || a.serverControl.Load() {
+			return errors.New("wait for the server operation to finish before choosing a LyraCore realm")
+		}
+	}
 	a.cfg.LyraCore = l
 	return config.Update(func(c *config.Config) error {
 		c.LyraCore = l

@@ -30,13 +30,16 @@ func externalOn() bool {
 }
 
 // hasDB says whether a binding has a world database to use: the server folder's, or an external one.
-func hasDB(server string) bool {
-	return server != "" || externalOn()
+func (a *App) hasDB(server string) bool {
+	return a.LyraCore().URL == "" && (server != "" || externalOn())
 }
 
 // BrowseExternalConf lets the user pick the mangosd.conf of the server to connect to. Returns "" if
 // cancelled.
 func (a *App) BrowseExternalConf() (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	a.cfgMu.Lock()
 	last := a.cfg.ExternalConf
 	a.cfgMu.Unlock()
@@ -54,12 +57,18 @@ func (a *App) BrowseExternalConf() (string, error) {
 // ReadExternalDatabase reads the databases a mangosd.conf names, without connecting, for the warning
 // shown before ConnectExternalDatabase.
 func (a *App) ReadExternalDatabase(path string) (vmangos.ExternalDatabase, error) {
+	if a.LyraCore().URL != "" {
+		return vmangos.ExternalDatabase{}, errLyraUnsupported
+	}
 	return vmangos.ReadExternal(path)
 }
 
 // ConnectExternalDatabase points every database connection at the mangosd.conf at path, once its world
 // database answers. The editor calls it only after the user confirmed the warning.
 func (a *App) ConnectExternalDatabase(path string) (vmangos.ExternalDatabase, error) {
+	if a.LyraCore().URL != "" {
+		return vmangos.ExternalDatabase{}, errLyraUnsupported
+	}
 	if path == "" {
 		return vmangos.ExternalDatabase{}, errors.New("no mangosd.conf was picked")
 	}
@@ -73,8 +82,13 @@ func (a *App) ConnectExternalDatabase(path string) (vmangos.ExternalDatabase, er
 	if err := vmangos.PingExternal(path); err != nil {
 		return info, fmt.Errorf("the world database at %s:%s did not answer: %w", info.World.Host, info.World.Port, err)
 	}
-	vmangos.SetExternal(path)
 	a.cfgMu.Lock()
+	// SetLyraCore may have finished while the database was answering.
+	if a.cfg.LyraCore.URL != "" {
+		a.cfgMu.Unlock()
+		return vmangos.ExternalDatabase{}, errLyraUnsupported
+	}
+	vmangos.SetExternal(path)
 	a.cfg.ExternalConf = path
 	a.cfgMu.Unlock()
 	if err := config.Update(func(c *config.Config) error {
@@ -99,6 +113,9 @@ func (a *App) DisconnectExternalDatabase() {
 // ExternalDatabaseInfo is the connected external database (Conf "" for none), for the status bar and
 // the File menu.
 func (a *App) ExternalDatabaseInfo() vmangos.ExternalDatabase {
+	if a.LyraCore().URL != "" {
+		return vmangos.ExternalDatabase{}
+	}
 	path := vmangos.External()
 	if path == "" {
 		return vmangos.ExternalDatabase{}
