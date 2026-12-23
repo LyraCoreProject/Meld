@@ -70,6 +70,7 @@ export type {
     Inventory,
     InventoryItem,
     InventoryTemplate,
+    ItemCreation,
     ItemDeletePlan,
     ItemDisplayEntry,
     ItemImport,

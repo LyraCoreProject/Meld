@@ -124,21 +124,22 @@ func (a *App) SaveItem(entry, patch int, values map[string]string) (TemplateSave
 }
 
 // CreateItem adds an item named name, a copy of item base (or a plain junk item for 0), and returns
-// its entry.
-func (a *App) CreateItem(base int, name string) (int, error) {
+// its entry and any values the realm could not copy.
+func (a *App) CreateItem(base int, name string) (vmangos.ItemCreation, error) {
 	if realm, err := a.lyraRealm(); err != nil {
-		return 0, err
+		return vmangos.ItemCreation{}, err
 	} else if realm != nil {
 		if a.sandboxed() {
-			return 0, errSandboxed
+			return vmangos.ItemCreation{}, errSandboxed
 		}
-		return vmangos.CreateLyraItem(realm, base, name)
+		return vmangos.CreateLyraItemWithReport(realm, base, name)
 	}
 	server, _, err := a.serverForWrite()
 	if err != nil {
-		return 0, err
+		return vmangos.ItemCreation{}, err
 	}
-	return records.CreateItem(a.recordHost(server, ""), base, name)
+	entry, err := records.CreateItem(a.recordHost(server, ""), base, name)
+	return vmangos.ItemCreation{Entry: entry}, err
 }
 
 // PlanItemDelete lists what deleting item entry removes and leaves dangling, changing nothing.

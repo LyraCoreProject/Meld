@@ -294,9 +294,9 @@ export function CreateCreature(base: number, name: string): $CancellablePromise<
 
 /**
  * CreateItem adds an item named name, a copy of item base (or a plain junk item for 0), and returns
- * its entry.
+ * its entry and any values the realm could not copy.
  */
-export function CreateItem(base: number, name: string): $CancellablePromise<number> {
+export function CreateItem(base: number, name: string): $CancellablePromise<vmangos$0.ItemCreation> {
     return $Call.ByID(2756387398, base, name);
 }
 
