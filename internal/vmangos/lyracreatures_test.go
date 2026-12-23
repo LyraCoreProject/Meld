@@ -136,6 +136,9 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 					lyraCreatureFields
 				}{5200500, state.fields})
 			case strings.Contains(query, "FROM game_creature_display"):
+				if strings.Contains(query, "WHERE display_id") && !strings.Contains(query, fmt.Sprintf("AND id < %d", lyracore.CreatureGUID(0))) {
+					t.Errorf("model lookup includes spawn metadata: %s", query)
+				}
 				if !strings.Contains(query, "WHERE display_id") {
 					rows = append(rows, map[string]any{
 						"id": lyracore.CreatureGUID(lyracore.PackCreatureGUID(5200500, 1)), "entry": 5200500,
@@ -292,6 +295,19 @@ func TestLyraCreatureDisplaysImporterRules(t *testing.T) {
 	}
 	if _, err := SaveLyraCreature(realm, "", 5200500, map[string]string{"display_id1": "900"}); Refused(err) == nil {
 		t.Fatal("silently truncated more than four displays")
+	}
+}
+
+func TestLyraCreatureDisplayKeepsSlotMetadata(t *testing.T) {
+	realm, state := newCreatureRealmTest(t)
+	state.displays[1].DisplayID = state.displays[0].DisplayID
+	want := state.displays[1]
+	want.Scale = 2
+	if _, err := SaveLyraCreature(realm, "", 5200500, map[string]string{"display_scale2": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if state.displays[1] != want {
+		t.Fatalf("changed metadata: %+v", state.displays)
 	}
 }
 

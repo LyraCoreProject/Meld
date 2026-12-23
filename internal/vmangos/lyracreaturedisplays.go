@@ -144,16 +144,22 @@ func lyraDisplayChanges(realm *lyracore.Realm, dataDir string, entry int, f lyra
 			}
 		}
 		d := lyraCreatureDisplay{DisplayID: uint32(id), Scale: float32(scale), Weight: uint32(weight), BoundingRadius: 0.389}
-		metadata, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT gender, bounding_radius FROM game_creature_display WHERE display_id = %d LIMIT 1", id))
-		if err != nil {
-			return nil, err
-		}
-		if err := metadata.Each(func(r *stdb.Row) error {
-			d.Gender = uint8(r.Uint("gender"))
-			d.BoundingRadius = float32(r.Float("bounding_radius"))
-			return nil
-		}); err != nil {
-			return nil, err
+		// A scale or weight edit must keep this row's metadata, even if a different
+		// creature uses the same model with a different radius.
+		if i <= len(stored) && stored[i-1].DisplayID == d.DisplayID {
+			d.Gender, d.BoundingRadius = stored[i-1].Gender, stored[i-1].BoundingRadius
+		} else {
+			metadata, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT gender, bounding_radius FROM game_creature_display WHERE display_id = %d AND id < %d LIMIT 1", id, lyracore.CreatureGUID(0)))
+			if err != nil {
+				return nil, err
+			}
+			if err := metadata.Each(func(r *stdb.Row) error {
+				d.Gender = uint8(r.Uint("gender"))
+				d.BoundingRadius = float32(r.Float("bounding_radius"))
+				return nil
+			}); err != nil {
+				return nil, err
+			}
 		}
 		if d.Scale == 0 {
 			d.Scale = 1
