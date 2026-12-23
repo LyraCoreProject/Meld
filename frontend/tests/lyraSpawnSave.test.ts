@@ -36,12 +36,16 @@ test('a refused batch remains pending and a failed follow-up retries only the pa
 		ApplySpawnEdits: async (_map: string, _x: number, _y: number, _size: number, edits: vmangos.SpawnEdit[]) => {
 			batches.push(edits)
 			if (batches.length === 1) throw new Error('spawn edit 1: object belongs to a pool')
+			if (edits.some((e) => e.created)) return { live: true, added: 1, changed: 0, deleted: 0, patrolError: 'guid read failed' }
 			const result = { live: true, added: 0, changed: 1, deleted: 0 }
 			return batches.length === 2 ? { ...result, patrolError: 'bad facing', patrolGuids: [30], skipped: ['event links, formation, addon values'] } : result
 		},
 		LoadSpawns: async () => {
 			reads++
-			return [creature(30, 101), creature(20, 200)]
+			if (reads === 2) throw new Error('offline')
+			const rows = [creature(30, 101), creature(20, 200)]
+			if (reads > 2) rows.push(creature(50, 200))
+			return rows
 		},
 	}
 	try {
@@ -67,6 +71,20 @@ test('a refused batch remains pending and a failed follow-up retries only the pa
 		assert.equal(retry.original?.entry, 101)
 		assert.deepEqual(retry.original?.waypoints, [])
 		assert.deepEqual(retry.spawn.waypoints, [original])
+		assert.equal(layer.editCount(), 1)
+
+		// If both the guid read and the region reload failed, a retry must reload
+		// before writing. An older creature at the same spot must keep its own path.
+		layer.add({ ...creature(40, 200), waypoints: [original] })
+		await saveSpawns(engine)
+		assert.match(ui.status, /retry the reload.*offline/)
+		assert.equal(layer.editCount(), 2)
+		await saveSpawns(engine)
+		assert.equal(reads, 3)
+		assert.equal(batches[4].length, 1)
+		assert.equal(batches[4][0].created, false)
+		assert.equal(batches[4][0].spawn.guid, 50)
+		assert.deepEqual(batches[4][0].spawn.waypoints, [original])
 		assert.equal(layer.editCount(), 1)
 	} finally {
 		g.go = previous.go

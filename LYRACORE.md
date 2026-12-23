@@ -36,6 +36,8 @@ over `VmangosPath` for what it covers.
 - Save Spawns (`ApplySpawnEdits`, `vmangos.ApplyLyraSpawnEdits`) sends the region's edits to
   `operator_apply_spawn_edits`. Updates send `rest: null` to keep the creature's rest values.
   A refused batch leaves the edits pending. The realm shows committed edits at once.
+  A game object update passes back the realm's `state`. Changes Meld cannot send, such as a
+  creature's wander distance or formation, appear under “Not written”.
   A creature given another entry is deleted and created again because its guid holds the entry.
   The save message lists what this drops, including event links, formation, addon values and the
   respawn range. The editor reloads spawns after additions and replacements.
