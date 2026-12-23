@@ -147,7 +147,7 @@ func SaveLyraCreature(realm *lyracore.Realm, dataDir string, entry int, values m
 }
 
 func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, error) {
-	fields := lyraCreatureFields{Name: name, DisplayID: 49, Level: 1, MaxLevel: 1, Health: 100, MaxLevelHealth: 100, FactionTemplate: 35, CreatureType: 7, Scale: 1, BaseAttackTimeMS: 2000, DamageMin: 1, DamageMax: 2}
+	fields := lyraCreatureFields{Name: name, DisplayID: 49, Level: 1, MaxLevel: 1, Health: 100, MaxLevelHealth: 100, FactionTemplate: 35, CreatureType: 7, Scale: 1, BaseAttackTimeMS: 2000, DamageMin: 1, DamageMax: 2, AggroRange: 20}
 	var copiedDisplays []lyraCreatureDisplay
 	var copiedSpells []lyraCreatureSpell
 	var copiedCast *lyraSomeSpell
@@ -204,12 +204,15 @@ func ListLyraDisplays(realm *lyracore.Realm, dataDir string) ([]DisplayEntry, er
 	if err != nil {
 		return nil, err
 	}
-	displays, err := realm.DB.Query(realm.Database, "SELECT entry, display_id FROM game_creature_display")
+	displays, err := realm.DB.Query(realm.Database, "SELECT id, entry, display_id FROM game_creature_display")
 	if err != nil {
 		return nil, err
 	}
 	byEntry := map[uint64]map[int]bool{}
 	if err := displays.Each(func(r *stdb.Row) error {
+		if r.Uint("id")>>48 == lyracore.HighUnit {
+			return nil
+		}
 		entry := r.Uint("entry")
 		if byEntry[entry] == nil {
 			byEntry[entry] = map[int]bool{}

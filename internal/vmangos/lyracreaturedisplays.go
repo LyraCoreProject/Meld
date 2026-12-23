@@ -33,7 +33,13 @@ func readLyraCreatureDisplays(realm *lyracore.Realm, entry int) ([]lyraCreatureD
 	}
 	rows := []row{}
 	err = t.Each(func(r *stdb.Row) error {
-		rows = append(rows, row{r.Uint("id"), lyraCreatureDisplay{uint32(r.Uint("display_id")), float32(r.Float("scale")), uint32(r.Uint("weight")), uint8(r.Uint("gender")), float32(r.Float("bounding_radius"))}})
+		// Spawn appearance overrides are keyed by creature GUID, even when
+		// the spawn and the template share an entry and model.
+		id := r.Uint("id")
+		if id>>48 == lyracore.HighUnit {
+			return nil
+		}
+		rows = append(rows, row{id, lyraCreatureDisplay{uint32(r.Uint("display_id")), float32(r.Float("scale")), uint32(r.Uint("weight")), uint8(r.Uint("gender")), float32(r.Float("bounding_radius"))}})
 		return nil
 	})
 	sort.Slice(rows, func(i, j int) bool { return rows[i].id < rows[j].id })

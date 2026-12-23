@@ -39,6 +39,17 @@ type lyraCreatureFields struct {
 	SkinLootID       uint32  `json:"skin_loot_id" editor:"skinning_loot_id"`
 	TrainerType      uint8   `json:"trainer_type" editor:"trainer_type"`
 	TrainerClass     uint8   `json:"trainer_class" editor:"trainer_class"`
+	TrainerRace      uint8   `json:"trainer_race" editor:"trainer_race"`
+	TrainerSpell     uint32  `json:"trainer_spell" editor:"trainer_spell"`
+	MountDisplayID   uint32  `json:"mount_display_id" editor:"mount_display_id"`
+	Aura1            uint32  `json:"aura_1"`
+	Aura2            uint32  `json:"aura_2"`
+	Aura3            uint32  `json:"aura_3"`
+	Aura4            uint32  `json:"aura_4"`
+	DamageSchool     uint8   `json:"damage_school" editor:"damage_school"`
+	ImmunityFlags    uint32  `json:"immunity_flags"`
+	SpawnSpellID     uint32  `json:"spawn_spell_id" editor:"spawn_spell_id"`
+	Traits           uint32  `json:"traits"`
 }
 
 type lyraCreatureRow struct {
