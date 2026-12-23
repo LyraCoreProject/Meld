@@ -527,6 +527,8 @@ export type DialogId =
 export type PrefsPage = 'general' | 'folders' | 'camera' | 'graphics' | 'compile' | 'game'
 
 export const ui = $state({
+	/** The session or Preferences has selected a LyraCore Realm. */
+	realm: false,
 	status: 'Ready',
 	/** The options bar's Symmetry › Pick centre is armed: the next click on the ground sets the centre (#182). */
 	symmetryPick: false,

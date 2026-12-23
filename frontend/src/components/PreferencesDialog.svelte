@@ -408,7 +408,12 @@
 		return words.every((w) => text.includes(w))
 	}
 	const words = $derived(query.toLowerCase().split(/\s+/).filter(Boolean))
-	const shown = $derived(words.length ? SETTINGS.filter((s) => matches(s, words)) : SETTINGS.filter((s) => s.page === ui.prefsPage))
+	const shown = $derived(
+		SETTINGS.filter((s) => {
+			if (ui.realm && ['vmangosFolder', 'cmangosFolder', 'buildMoveMaps', 'exportCore'].includes(s.id)) return false
+			return words.length ? matches(s, words) : s.page === ui.prefsPage
+		}),
+	)
 	/** The pages shown: every page with a hit while searching, else the one picked. */
 	const pagesShown = $derived(PAGES.filter(([id]) => shown.some((s) => s.page === id) || (!words.length && id === ui.prefsPage)))
 
