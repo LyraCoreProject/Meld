@@ -134,13 +134,33 @@ func TestLyraEditsImportedPatrol(t *testing.T) {
 	}
 }
 
+func TestLyraEditsCyclicWithoutPath(t *testing.T) {
+	s := Spawn{Kind: Creature, GUID: 7, Entry: 299, MovementType: 3}
+	old := s
+	old.Entry = 300
+	for _, edit := range []Edit{{Spawn: s, Created: true}, {Spawn: s, Original: &old}} {
+		got, res := lyraJSON(t, []Edit{edit}, nil)
+		if !strings.Contains(got, `"movement_type":0`) || !strings.Contains(strings.Join(res.Skipped, " "), "cyclic movement") {
+			t.Fatalf("cyclic create without a path: %s, skipped %q", got, res.Skipped)
+		}
+	}
+	got, res := lyraJSON(t, []Edit{{Spawn: s, Original: &s}}, nil)
+	if !strings.Contains(got, `"movement_type":3`) || len(res.Skipped) != 0 {
+		t.Fatalf("cyclic update: %s, skipped %q", got, res.Skipped)
+	}
+}
+
 func TestLyraEditsNewPatrol(t *testing.T) {
 	data := filepath.Join(chainClient(t), "Data")
-	for _, scenario := range []string{"new", "replace", "refused patrol", "ambiguous"} {
+	for _, scenario := range []string{"new", "replace", "cyclic copy", "cyclic replacement", "refused patrol", "ambiguous"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := WorldSpawn{Kind: KindMonster, GUID: 7, Entry: 299, X: 10, Y: 20, Z: 30, MovementType: 2, RespawnSecs: 35, Waypoints: []Waypoint{{X: 5, WaitMs: 400, ScriptID: 80, SourcePoint: 17}}}
+			cyclic := strings.HasPrefix(scenario, "cyclic")
+			if cyclic {
+				s.MovementType = 3
+			}
 			edit := SpawnEdit{Created: true, Spawn: s}
-			if scenario == "replace" {
+			if scenario == "replace" || scenario == "cyclic replacement" {
 				old := s
 				old.Entry = 300
 				old.GUID = lyracore.PackCreatureGUID(300, 7)
@@ -148,7 +168,7 @@ func TestLyraEditsNewPatrol(t *testing.T) {
 				edit.Created = false
 				edit.Original = &old
 			}
-			place := lyraCreature(serverSpawn(s, 0, 32, 32))
+			place := lyraCreature(serverSpawn(s, 0, 32, 32), true)
 			row := func(id uint32) any {
 				return map[string]any{"guid": lyracore.CreatureGUID(lyracore.PackCreatureGUID(299, id)), "entry": 299, "instance_id": 0, "source_guid": 0, "map_id": 0,
 					"x": place.X, "y": place.Y, "z": place.Z, "orientation": 0, "movement_type": 2, "respawn_secs": 35}
@@ -197,6 +217,9 @@ func TestLyraEditsNewPatrol(t *testing.T) {
 			if len(calls) != 2 || !strings.Contains(calls[0], `"createCreature"`) || strings.Contains(calls[0], "setCreatureWaypoints") ||
 				!strings.HasPrefix(calls[1], `[[{"setCreatureWaypoints":{"guid":`+jsonUint(lyracore.CreatureGUID(guid))+`,"points":[{"wait_ms":400,"orientation":0,"wander_yd":0,"script_id":80,"source_point":17,`) {
 				t.Fatalf("calls %v, result %+v", calls, res)
+			}
+			if cyclic && (!strings.Contains(calls[0], `"movement_type":2`) || !strings.Contains(strings.Join(res.Skipped, " "), "cyclic movement")) {
+				t.Fatalf("cyclic create with a path: %s, skipped %q", calls[0], res.Skipped)
 			}
 			if scenario == "refused patrol" {
 				if len(res.PatrolGUIDs) != 1 || res.PatrolGUIDs[0] != guid || !strings.Contains(res.PatrolError, "bad facing") {

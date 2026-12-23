@@ -273,23 +273,24 @@ test('without a Realm, saving keeps the database guid and the undo step', async 
 	}
 })
 
-test('after a lost reply a new creature with no patrol keeps its path pending on the Realm guid', async () => {
+test('after a lost reply a cyclic copy keeps its path pending on the new waypoint creature', async () => {
 	const layer = new SpawnLayer()
 	const path = [{ ...newWaypoint(1, 2, 3), waitMs: 4500 }]
 	const { engine, restore } = fixture(layer, {
 		ApplySpawnEdits: async () => {
 			throw new Error('timeout')
 		},
-		LoadSpawns: async () => [creature(17, 100)],
+		LoadSpawns: async () => [{ ...creature(17, 100), movementType: 2 }],
 	})
 	try {
-		layer.add({ ...creature(2 ** 48, 100), waypoints: path })
+		layer.add({ ...creature(2 ** 48, 100), movementType: 3, waypoints: path })
 		await saveSpawns(engine)
 		assert.match(ui.status, /Patrols are still pending/)
 		const edits = layer.edits()
 		assert.equal(edits.length, 1)
 		assert.equal(edits[0].created, false)
 		assert.equal(edits[0].spawn.guid, 17)
+		assert.equal(edits[0].spawn.movementType, 2)
 		assert.deepEqual(edits[0].spawn.waypoints, path)
 	} finally {
 		restore()
