@@ -129,6 +129,8 @@ func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size i
 			s.scale = float32(r.Float("size"))
 			if s.RespawnMaxSecs == 0 {
 				s.RespawnSecs = int(r.Uint("respawn_secs"))
+			} else {
+				s.RespawnSecs = min(max(s.RespawnSecs, 1), s.RespawnMaxSecs)
 			}
 		}
 	})

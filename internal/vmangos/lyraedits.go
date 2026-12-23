@@ -254,7 +254,7 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			res.Deleted++
 			continue
 		}
-		res.Skipped = append(res.Skipped, lyraUnsupported(s, e.Original)...)
+		res.Skipped = append(res.Skipped, lyraUnsupported(e)...)
 		if s.Kind == GameObject {
 			fields := lyraObject(s, 1)
 			if e.Created {
@@ -273,14 +273,14 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			res.Skipped = append(res.Skipped, name+": changing the creature drops event links, formation, addon values and the respawn range")
 			ops = append(ops, lyraEdit{"deleteCreature": lyracore.CreatureGUID(s.GUID)})
 		}
+		if s.RespawnMin < 0 || s.RespawnMin > math.MaxUint32 {
+			return nil, Result{}, fmt.Errorf("%s: invalid respawn delay %d", name, s.RespawnMin)
+		}
 		place := lyraCreature(s)
 		// Changing the minimum clears a stored maximum even with rest: null.
 		// Preserve both ends of an imported range. Zero is valid on existing rows.
-		if !create {
-			place.RespawnSecs = uint32(s.RespawnMin)
-			if e.Original != nil && e.Original.RespawnMax != 0 {
-				place.RespawnSecs = uint32(e.Original.RespawnMin)
-			}
+		if !create && e.Original != nil && e.Original.RespawnMax != 0 {
+			place.RespawnSecs = uint32(e.Original.RespawnMin)
 		}
 		if create {
 			ops = append(ops, lyraEdit{"createCreature": map[string]any{"entry": uint32(s.Entry), "placement": place}})
@@ -324,13 +324,12 @@ func lyraPatrol(guid int, path []PathPoint) lyraEdit {
 }
 
 func lyraCreature(s Spawn) lyraPlacement {
-	lo, _ := respawn(s)
 	move := s.MovementType
 	if move < 0 || move > 3 {
 		move = 0
 	}
 	return lyraPlacement{MapID: uint32(s.Map), X: float32(s.X), Y: float32(s.Y), Z: float32(s.Z), Orientation: float32(s.O),
-		MovementType: uint8(move), RespawnSecs: uint32(lo)}
+		MovementType: uint8(move), RespawnSecs: uint32(s.RespawnMin)}
 }
 
 func lyraObject(s Spawn, state uint8) lyraObjectFields {
@@ -340,13 +339,18 @@ func lyraObject(s Spawn, state uint8) lyraObjectFields {
 }
 
 // lyraUnsupported names spawn changes Meld cannot write to a LyraCore realm.
-func lyraUnsupported(s Spawn, orig *Spawn) []string {
-	if orig == nil {
-		return nil
-	}
+func lyraUnsupported(e Edit) []string {
+	s, orig := e.Spawn, e.Original
 	var out []string
 	note := func(what string) {
 		out = append(out, fmt.Sprintf("%s: Meld cannot save its %s on a LyraCore realm", label(s), what))
+	}
+	// An area paste can carry a range even when the Operator never edited it.
+	if e.Created && s.Kind == Creature && s.RespawnMax != 0 && s.RespawnMax != s.RespawnMin {
+		note("copied respawn range (only the minimum is sent)")
+	}
+	if orig == nil {
+		return out
 	}
 	if s.Entry == orig.Entry && math.Abs(s.Scale-orig.Scale) > 1e-3 {
 		note("scale")
@@ -357,7 +361,7 @@ func lyraUnsupported(s Spawn, orig *Spawn) []string {
 		}
 		return out
 	}
-	if s.RespawnMax != orig.RespawnMax || (orig.RespawnMax != 0 && s.RespawnMin != orig.RespawnMin) {
+	if !e.Created && (s.RespawnMax != orig.RespawnMax || (orig.RespawnMax != 0 && s.RespawnMin != orig.RespawnMin)) {
 		note("respawn range")
 	}
 	if s.Display != orig.Display || s.Equipment != orig.Equipment || s.StandState != orig.StandState || s.EmoteState != orig.EmoteState || s.SheathState != orig.SheathState {

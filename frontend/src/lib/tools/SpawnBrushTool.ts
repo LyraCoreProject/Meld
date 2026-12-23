@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { vmangos } from '../wails/models'
 import type { Tool, ToolContext } from './Tool'
-import { editor, prefs, setStatus } from '../state/editor.svelte'
+import { editor, prefs, setStatus, ui } from '../state/editor.svelte'
 import type { Command } from '../state/history'
 import { getAsset } from '../models/assets'
 import { GhostPool } from './ghosts'
@@ -229,7 +229,8 @@ export class SpawnBrushTool implements Tool {
 		s.levelMax = lv.max
 		s.movementType = brush.movement === 'random' && brush.wander > 0 ? 1 : 0
 		s.wanderDistance = s.movementType ? brush.wander : 0
-		s.respawnSecs = s.respawnMaxSecs = Math.max(0, Math.round(brush.respawnSecs))
+		s.respawnSecs = Math.max(0, Math.round(brush.respawnSecs))
+		s.respawnMaxSecs = ui.realm ? 0 : s.respawnSecs
 		this.cmds!.push(spawnAdd(ctx.spawns, s, `Add ${e.name}`))
 		this.pushNear(x, z)
 		return true

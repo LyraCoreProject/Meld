@@ -2,6 +2,7 @@ package vmangos
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"Meld/internal/lyracore"
+	"Meld/internal/stdb"
 )
 
 // lyraJSON is lyraEdits' output as the reducer's argument.
@@ -33,7 +35,7 @@ func TestLyraEditsAddChangeDelete(t *testing.T) {
 	orig.X = 0
 	edits := []Edit{
 		{Spawn: moved, Original: &orig},
-		{Spawn: Spawn{Kind: Creature, GUID: 1, Entry: 620, Map: 0, X: 4, Y: 5, Z: 6}, Created: true},
+		{Spawn: Spawn{Kind: Creature, GUID: 1, Entry: 620, Map: 0, X: 4, Y: 5, Z: 6, RespawnMin: 300}, Created: true},
 		{Spawn: Spawn{Kind: GameObject, GUID: 9, Entry: 1731, Map: 0}, Deleted: true},
 		{Spawn: Spawn{Kind: GameObject, GUID: 10, Entry: 1731, Map: 0}, Created: true, Deleted: true},
 		{Spawn: Spawn{Kind: GameObject, GUID: 11, Entry: 1732, Map: 0, O: 1}, Original: &Spawn{Kind: GameObject, GUID: 11, Entry: 1731}},
@@ -229,6 +231,10 @@ func TestLyraEditsRefusedBatch(t *testing.T) {
 		if calls != 1 || err == nil || !strings.Contains(err.Error(), "object belongs to a pool") {
 			t.Fatalf("status %d: calls %d, error %v", status, calls, err)
 		}
+		var response *stdb.HTTPError
+		if !errors.As(err, &response) || response.StatusCode != status {
+			t.Fatalf("the app must be able to distinguish a refusal from a lost reply: %v", err)
+		}
 		if status == 400 && !strings.Contains(err.Error(), "matching versions") {
 			t.Fatalf("no version hint: %v", err)
 		}
@@ -277,6 +283,11 @@ func TestLyraEditsRespawn(t *testing.T) {
 	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
 	if !strings.Contains(got, `"respawn_secs":15,"rest":null`) || len(res.Skipped) != 0 {
 		t.Fatalf("fixed delay: %s %+v", got, res)
+	}
+	s.RespawnMin, s.RespawnMax = 0, 60
+	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &s, Created: true}}, nil)
+	if !strings.Contains(got, `"respawn_secs":0,"rest":null`) || !strings.Contains(strings.Join(res.Skipped, " "), "copied respawn range") {
+		t.Fatalf("copied range with a zero minimum: %s %+v", got, res)
 	}
 	s.Kind, orig.Kind = GameObject, GameObject
 	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)

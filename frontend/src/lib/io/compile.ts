@@ -16,7 +16,8 @@ import { vmangos } from '../wails/models'
 import { EventsOn } from '../wails/runtime'
 import { applyNote } from './applyNote'
 import { saveRealmSpawns } from '../engine/spawnSave'
-import { countOf, pickSpawnEdits, skippedTiles, spawnItem } from './leaveOut'
+import { spawnKey } from '../world/spawnKey'
+import { countOf, pickSpawnEdits, skippedTiles } from './leaveOut'
 import { publishCmangosMap } from './publish'
 
 /**
@@ -51,7 +52,7 @@ async function writeSpawns(engine: Engine): Promise<{ note: string; wrote: boole
 	}
 	if (write.length === 0) return { note: kept.length ? leftOutNote(kept.length) : '', wrote: false, live: false }
 	const res = await ApplySpawnEdits(...region, write)
-	const keys = kept.length ? write.map((e) => spawnItem(e).slice('spawn:'.length)) : undefined
+	const keys = kept.length ? write.map((e) => spawnKey(e.spawn)) : undefined
 	if (doc === engine.activeDocument()) engine.markSpawnsSaved(keys)
 	else doc.spawnLayer.markSaved(keys)
 	const skipped = res.skipped?.length ? ` Not written: ${res.skipped.join('; ')}.` : ''

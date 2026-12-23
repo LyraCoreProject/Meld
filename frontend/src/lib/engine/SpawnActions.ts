@@ -22,6 +22,7 @@ import { creatureTemplateOf, newCreatureSpawn, newObjectSpawn, selectSpawn, spaw
 
 /** The most Teleport items a spawn's menu lists (#308); a boss with many blink spots would fill the screen. */
 const MAX_TELEPORT_ITEMS = 10
+const FIRST_TEMPORARY_GUID = 2 ** 48
 
 /** Why a guest can't place template `name` (#1050): its session map has no spawn of it to copy. */
 const notOnSessionMap = (name: string) => `No ${name} is on the session's map to copy; a guest places only what the host's spawns use.`
@@ -80,7 +81,7 @@ export class SpawnActions {
 	private databaseNext: Record<SpawnKind, number> = { creature: 0, object: 0 }
 	// The Realm reserves the low 48 bits for real guids (lyraPlaceholderGUID in Go).
 	// Keep its placeholders out of the database allocator across connection changes.
-	private realmNext: Record<SpawnKind, number> = { creature: 2 ** 48, object: 2 ** 48 }
+	private realmNext: Record<SpawnKind, number> = { creature: FIRST_TEMPORARY_GUID, object: FIRST_TEMPORARY_GUID }
 	private get next() {
 		return ui.realm ? this.realmNext : this.databaseNext
 	}
@@ -614,7 +615,7 @@ export class SpawnActions {
 		})
 		const kind = spawn.kind === 'object' ? 'object' : 'creature'
 		// Copy id (#681): the template's entry and this placement's guid (none yet for a new spawn).
-		const ids = [{ what: `${kind} entry`, id: spawn.entry }, ...(spawn.guid > 0 ? [{ what: 'spawn guid', id: spawn.guid }] : [])]
+		const ids = [{ what: `${kind} entry`, id: spawn.entry }, ...(spawn.guid > 0 && (!ui.realm || spawn.guid < FIRST_TEMPORARY_GUID) ? [{ what: 'spawn guid', id: spawn.guid }] : [])]
 		items.push({ separator: true }, ...copyItems({ ids, name: spawn.name }))
 		items.push({ separator: true }, { label: 'Delete spawn', shortcut: firstKeyOf('deleteSelected'), danger: true, run: () => this.deleteSelectedSpawn() })
 		return { title, items }

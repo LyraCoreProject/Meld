@@ -39,11 +39,11 @@ export interface HistoryStep {
 export class History {
 	private readonly sink: HistorySink
 
-	constructor(
-		sink: HistorySink,
-		private readonly canNavigate = () => true,
-	) {
+	private readonly canNavigate: () => boolean
+
+	constructor(sink: HistorySink, canNavigate = () => true) {
 		this.sink = sink
+		this.canNavigate = canNavigate
 	}
 
 	private stack: Command[] = []
