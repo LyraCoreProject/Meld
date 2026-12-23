@@ -125,17 +125,12 @@ func (a *App) startup() {
 	a.startDebugWindows(debugWindowKinds())
 	// Client files saved while the game ran last time go into the patch once it isn't running.
 	a.watchPending()
-	go func() {
-		a.cfgMu.Lock()
-		if a.cfg.WowPath == "" {
-			a.cfgMu.Unlock()
-			return
-		}
-		_ = a.wow.Open(a.cfg.WowPath)
-		st := a.wow.Status()
-		a.cfgMu.Unlock()
-		a.emit("wow:status", st)
-	}()
+	if a.cfg.WowPath != "" {
+		go func() {
+			_ = a.wow.Open(a.cfg.WowPath)
+			a.emit("wow:status", a.wow.Status())
+		}()
+	}
 }
 
 // SetUnsaved tells whether an open map has unsaved changes, so closing the window asks first.
