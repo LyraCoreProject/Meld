@@ -542,7 +542,17 @@ async function main() {
 	/** What a probe can ask of the runner through `P.bun(op, ...args)` (lib.js, #1000). */
 	const bots = new Map()
 	let botSeq = 0
+	let activeProbe
 	const bunOps = {
+		/** Captures the whole browser page, including its menus and tool panels. */
+		async screenshot(name) {
+			if (!shotDir) throw new Error('Screenshots require --shot <dir>')
+			if (typeof name !== 'string' || !/^[a-z0-9-]+$/.test(name)) throw new Error('Invalid screenshot name')
+			const shot = await send('Page.captureScreenshot', { format: 'png' })
+			if (!shot.result?.data) throw new Error(shot.error?.message ?? 'Chrome returned no screenshot')
+			mkdirSync(shotDir, { recursive: true })
+			writeFileSync(join(shotDir, `${activeProbe}-${name}.png`), Buffer.from(shot.result.data, 'base64'))
+		},
 		/** Starts a scripted member of a shared session (session-bot.mjs) and returns its handle. */
 		async joinBot(addr, code, opts) {
 			const id = ++botSeq
@@ -679,6 +689,7 @@ async function main() {
 
 	/** One probe on a fresh page, so one probe's state never leaks into the next. */
 	const runOnce = async ({ name, file }) => {
+		activeProbe = name
 		pageErrors.length = 0
 		pageLog.length = 0
 		let out
@@ -708,7 +719,7 @@ async function main() {
 			const probeEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === 'PERF_WINDOWS' || k.startsWith('PROBE_')))
 			// bench-baseline.json (#429) reaches the page the same way, for `bench`'s guard.
 			const benchBaseline = readFileSync(join(here, 'bench-baseline.json'), 'utf8')
-			const prefix = `(async () => {\nwindow.__probeEnv = ${JSON.stringify(probeEnv)};\nwindow.__benchBaseline = ${benchBaseline};\n${pageOnly ? '' : `${lib}\n;await P.flyingStart();`}\nreturn await (async () => {\n`
+			const prefix = `(async () => {\nwindow.__probeEnv = ${JSON.stringify(probeEnv)};\nwindow.__benchBaseline = ${benchBaseline};\n${lib}\n${pageOnly ? '' : 'window.__engine.stopLoop(); await P.flyingStart();'}\nreturn await (async () => {\n`
 			bodyStart = prefix.split('\n').length
 			try {
 				const value = await evaluate(`${prefix}${body}\n})()\n})()`, limit).catch((err) => {
