@@ -60,6 +60,7 @@ func TestLyraEditorLive(t *testing.T) {
 	t.Run("item", e.item)
 	t.Run("vendor", e.vendor)
 	t.Run("creature-template", e.creature)
+	t.Run("creature-spells", e.creatureSpells)
 	t.Run("loot", e.loot)
 	t.Run("teleport", e.teleport)
 	t.Run("spell", e.spell)
@@ -175,6 +176,47 @@ func (e *liveEditor) creature(t *testing.T) {
 	if s := e.find(t, e.Creature, 120); s.Name != "Test captain" {
 		t.Fatalf("spawn: %+v", s)
 	}
+}
+
+func (e *liveEditor) creatureSpells(t *testing.T) {
+	// Use the seeded Guard so the template test can still verify its copy and clear.
+	check := func(first, second int) {
+		t.Helper()
+		want := []CreatureSpell{{Spell: first}, {Spell: second}}
+		if e.write {
+			_, err := SaveLyraCreatureSpells(e.realm, creatureEntry, want)
+			liveCheck(t, err)
+		}
+		list, err := ReadLyraCreatureSpells(e.realm, creatureEntry)
+		liveCheck(t, err)
+		if !list.Flat || list.Unavailable != "" || !reflect.DeepEqual(list.Spells, want) {
+			t.Fatalf("Guard spells: got %+v, want %d then %d", list, first, second)
+		}
+
+		// Meld exposes the order but only accepts the standard priorities and conditions.
+		// Check those independently on the Realm, including the fallback cast.
+		rowID := func(spell int, priority, condition uint64) uint64 {
+			t.Helper()
+			var id uint64
+			query := fmt.Sprintf("SELECT * FROM game_creature_spell WHERE creature_entry = %d AND spell_id = %d", creatureEntry, spell)
+			e.row(t, query, func(r *stdb.Row) bool {
+				id = r.Uint("id")
+				return r.Uint("priority") == priority && r.Uint("condition") == condition && r.Uint("condition_value") == 0
+			})
+			return id
+		}
+		a, b := rowID(first, 10, 0), rowID(second, 20, 3)
+		if a >= b {
+			t.Fatalf("Guard spell row ids out of order: %d then %d", a, b)
+		}
+		e.row(t, fmt.Sprintf("SELECT spell_id FROM game_creature_cast WHERE creature_entry = %d", creatureEntry), func(r *stdb.Row) bool {
+			return r.Uint("spell_id") == uint64(first)
+		})
+	}
+	if e.write {
+		check(133, 8690)
+	}
+	check(8690, 133)
 }
 
 func (e *liveEditor) loot(t *testing.T) {
