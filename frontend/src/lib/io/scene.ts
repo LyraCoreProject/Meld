@@ -137,7 +137,7 @@ export async function pasteScene(engine: Engine) {
 
 // For Claude and the browser console (wails dev): window.__loadScene(text) opens a pasted scene and
 // window.__sceneText() returns the current one, without the clipboard.
-if (import.meta.env.DEV) {
+if (import.meta.env.DEV && typeof window !== 'undefined') {
 	// eslint-disable-next-line no-restricted-syntax -- dev-only globals on window
 	const w = window as unknown as Record<string, unknown>
 	w.__loadScene = (text: string) => engineRef.current && loadScene(engineRef.current, text)
