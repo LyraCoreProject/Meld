@@ -111,7 +111,7 @@ export class SpawnActions {
 	 */
 	async floors(): Promise<SpawnFloors> {
 		const read = (p: () => Promise<number>) => p().catch(() => 0)
-		const [creature, object, pool] = await Promise.all([read(() => this.dbGuid('creature')), read(() => this.dbGuid('object')), this.nextPool ? 0 : read(NextPoolEntry)])
+		const [creature, object, pool] = await Promise.all([read(() => this.dbGuid('creature')), read(() => this.dbGuid('object')), ui.realm || this.nextPool ? 0 : read(NextPoolEntry)])
 		this.next.creature = Math.max(this.next.creature, creature)
 		this.next.object = Math.max(this.next.object, object)
 		this.nextPool = Math.max(this.nextPool, pool)
@@ -146,13 +146,15 @@ export class SpawnActions {
 	 * the same way, 0 once they run past 65535.
 	 */
 	async pasteIds(needs: { creatures: number; objects: number; pools: boolean }): Promise<SpawnIds> {
-		const [creature, object, pool] = await Promise.all([needs.creatures ? this.dbGuid('creature') : 0, needs.objects ? this.dbGuid('object') : 0, needs.pools && !this.nextPool ? NextPoolEntry() : 0])
+		const [creature, object, pool] = await Promise.all([needs.creatures ? this.dbGuid('creature') : 0, needs.objects ? this.dbGuid('object') : 0, needs.pools && !ui.realm && !this.nextPool ? NextPoolEntry() : 0])
 		this.next.creature = Math.max(this.next.creature, creature)
 		this.next.object = Math.max(this.next.object, object)
 		this.nextPool = Math.max(this.nextPool, pool)
 		return {
 			guid: (kind) => this.takeGuid(kind, 0),
 			pool: () => {
+				// pasteSpawns clears all pool fields when there is no entry.
+				if (ui.realm) return 0
 				const entry = inLane(nextFreePoolEntry(this.host.documents, this.nextPool), this.lane, this.lanes)
 				if (entry > 65535) return 0
 				this.nextPool = entry + 1
@@ -590,7 +592,7 @@ export class SpawnActions {
 		} else {
 			items.push({ label: 'Edit object…', run: () => (ui.objectEditor = { key, entry: spawn.entry }) })
 			// A readable object (#139): straight to what it says.
-			if (pageColumn(spawn.type)) items.push({ label: 'Edit text…', run: () => (ui.objectEditor = { key, entry: spawn.entry, tab: 'text' }) })
+			if (!ui.realm && pageColumn(spawn.type)) items.push({ label: 'Edit text…', run: () => (ui.objectEditor = { key, entry: spawn.entry, tab: 'text' }) })
 		}
 		items.push({ label: 'Focus', shortcut: 'F', run: () => this.focusSpawn(spawn) })
 		const type = spawnType(spawn)

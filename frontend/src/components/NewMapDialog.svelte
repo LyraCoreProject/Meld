@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { realmPublish } from '../lib/ui/realm'
 	import Modal from './Modal.svelte'
 	import MapPicker from './MapPicker.svelte'
 	import TileGrid from './TileGrid.svelte'
@@ -633,7 +634,7 @@
 	{/if}
 	{#snippet actions()}
 		{#if mode === 'new'}
-			<span class="dim grow">{creating || 'A world of its own for the client and server. Once published it can be reached from Azeroth through a portal.'}</span>
+			<span class="dim grow">{creating || (ui.realm ? realmPublish : 'A world of its own for the client and server. Once published it can be reached from Azeroth through a portal.')}</span>
 			<button onclick={close}>Cancel</button>
 			<button class="active" disabled={!nameOk || !mapIdOk || !imageOk || !!packReading || !!creating} onclick={create}>Create world</button>
 		{:else}

@@ -72,6 +72,9 @@ func (a *App) SetLyraCore(url, token, database string) error {
 		return errors.New("`lyracore editor` set this session's realm; start Meld on its own to choose another")
 	}
 	url = strings.TrimSpace(url)
+	if url != "" && externalOn() {
+		return errDisconnectExternal
+	}
 	a.cfgMu.Lock()
 	l := config.LyraCore{URL: url, Token: strings.TrimSpace(token), Database: strings.TrimSpace(database)}
 	if l.Token == "" {
@@ -94,11 +97,22 @@ func (a *App) SetLyraCore(url, token, database string) error {
 	}
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
-	a.cfg.LyraCore = l
-	return config.Update(func(c *config.Config) error {
+	if url != "" {
+		if externalOn() {
+			return errDisconnectExternal
+		}
+		if a.serverBusy.Load() || a.serverControl.Load() {
+			return errors.New("wait for the server operation to finish before choosing a LyraCore realm")
+		}
+	}
+	if err := config.Update(func(c *config.Config) error {
 		c.LyraCore = l
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	a.cfg.LyraCore = l
+	return nil
 }
 
 // lyraRealm is the session's LyraCore realm, else the configured one; nil when there is none.

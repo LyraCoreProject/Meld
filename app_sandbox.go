@@ -58,10 +58,13 @@ func (a *App) serverForWrite() (string, string, error) {
 // the world database only when one is set (or an external database is connected, hasDB);
 // errSandboxed when one is set while the sandbox is on.
 func (a *App) optionalServerForWrite() (string, error) {
-	a.cfgMu.Lock()
-	server, sandboxed := a.cfg.VmangosPath, a.sandboxData != ""
-	a.cfgMu.Unlock()
-	if (server != "" || externalOn()) && sandboxed {
+	// These tables must agree with the server. A client-only edit can
+	// break a working portal, so a Realm refuses even without a folder.
+	server, err := a.vmangosFolder()
+	if err != nil {
+		return "", err
+	}
+	if a.hasDB(server) && a.sandboxed() {
 		return "", errSandboxed
 	}
 	return server, nil

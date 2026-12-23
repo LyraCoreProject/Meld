@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { realmObjects, realmQuests } from '../lib/ui/realm'
 	import { onMount, untrack } from 'svelte'
 	import { docs, editor, prefs, setStatus, ui } from '../lib/state/editor.svelte'
 	import { isGuestMap } from '../lib/session/shared.svelte'
@@ -32,7 +33,14 @@
 		const slot = EDITOR_WINDOWS[kind]
 		$effect(() => {
 			const t = ui[slot]
-			if (!t || !editorInWindow(kind)) return
+			if (!t) return
+			// A link or a right-click can open an editor without going through Tools.
+			if (ui.realm && (kind === 'quest' || (kind === 'object' && (!ui.objectEditor?.key || ui.objectEditor.tab === 'text')))) {
+				ui[slot] = null
+				setStatus(kind === 'quest' ? realmQuests : realmObjects, 8000)
+				return
+			}
+			if (!editorInWindow(kind)) return
 			untrack(() => {
 				const target = $state.snapshot(t)
 				ui[slot] = null
@@ -53,7 +61,7 @@
 	const view = (): EditorView => {
 		const p = {} as EditorPrefs
 		for (const k of EDITOR_PREF_KEYS) Object.assign(p, { [k]: prefs[k] })
-		return { prefs: p, spawn: $state.snapshot(editor.selectedSpawn), spawnFields: spawnFields(), questsVersion: ui.questsVersion }
+		return { realm: ui.realm, prefs: p, spawn: $state.snapshot(editor.selectedSpawn), spawnFields: spawnFields(), questsVersion: ui.questsVersion }
 	}
 	/** The map actions an editor's window sends (#915), run here on the active map. */
 	const mapAct = localMapActions()
@@ -73,6 +81,7 @@
 		void ui.spawnPick
 		void ui.pathEdit
 		void editor.selectedWaypoint
+		void ui.realm
 		void ui.questsVersion
 		publish()
 	})

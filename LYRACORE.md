@@ -9,8 +9,9 @@ folder), so this fork's own notes live here.
 
 [LyraCore](https://github.com/LyraCoreProject/LyraCore) is a 1.12.1 server whose whole world (spawns,
 templates, terrain, collision, players) lives in one SpacetimeDB database, the realm's Shard, which its
-Native Host serves. Meld can use one in place of a VMaNGOS world database. With a realm set, it wins
-over `VmangosPath` for what it covers.
+Native Host serves. With a Realm set, Meld ignores saved server folders and the last external
+database configuration. Disconnect an active external database before choosing a Realm.
+Clearing the Realm makes the saved folder available again.
 
 - **`lyracore editor`** (LyraCore's CLI) builds this fork at the commit LyraCore pins and starts it on the
   local realm with `MELD_LYRACORE_URL`, `MELD_LYRACORE_DATABASE`, `MELD_LYRACORE_TOKEN_FILE` (the path
@@ -49,6 +50,21 @@ over `VmangosPath` for what it covers.
   own label and shows at once, without the 400 ms delay a quick local save gets.
 - A realm on another machine listens on its loopback, so Meld reaches it through an SSH tunnel to its
   `127.0.0.1:3000`.
+
+### What a Realm can save
+
+- **Compile All** writes changed tiles to the client's patch and saves pending spawn edits to the
+  Realm, even if no tile changed. **Compile to Client** only writes the patch. The Realm keeps its
+  old ground, water and collision. Creatures still follow the old terrain.
+- **New World** maps can be saved as local `.wmap` files. Meld cannot publish them to a Realm or
+  rebuild its server maps. Compile to Server and the CMaNGOS commands are unavailable.
+- Zones and weather, portals and area triggers, flight paths, graveyards, transports and lifts
+  cannot be edited on a Realm. Meld refuses client-only saves and imports of the corresponding
+  tables. Moving a portal in the client alone would leave the Realm checking its old position.
+- Existing object templates can be placed as spawns. Editing object templates, their loot and
+  pages, quests, gossip and NPC messages is unavailable. Pasting pooled spawns drops the pool.
+- The server controls, console actions, character and account tools, external database connection
+  and SQL import and export are unavailable. Save Spawns applies changes directly to the Realm.
 
 ### LyraCore items and vendors
 
@@ -215,6 +231,13 @@ enters there. Launch closes the game first, then calls `PlaceLyraCharacter`, whi
 to 10 seconds while the realm still holds the character online and refuses with "retry after
 logout". A Refusal (dead, a ghost, in combat, on a taxi flight, aboard a transport, a map that needs
 an Instance) reaches the status line as the realm's own message. The realm keeps `z` as sent.
+
+With a saved login, Meld passes the name from `game_realm` to Benilla as `WOW_REALM`.
+For multiple rows it uses `game_realm_list_settings.local_realm`, defaulting to id 1 as the Module
+does. Benilla builds with realm selection use that name. Builds that always select the first Realm
+ignore it. The Realm's `address` includes the **world** port, which Benilla receives in the realm
+list. Benilla's `WOW_HOST` selects the **login** server. The Module does not store that endpoint
+in the Realm list, so Meld leaves the environment and Benilla's realmlist setting in control of it.
 
 ### Meld's patch on a LyraCore client
 

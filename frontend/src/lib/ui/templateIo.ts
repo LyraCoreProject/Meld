@@ -1,4 +1,5 @@
-import { setStatus } from '../state/editor.svelte'
+import { realmSQL } from './realm'
+import { setStatus, ui } from '../state/editor.svelte'
 import type { vmangos } from '../wails/models'
 import { copyToClipboard } from './clipboard'
 
@@ -27,6 +28,10 @@ export async function copyCommand(ed: Flow, command: string, note: string) {
 
 /** Writes one template row to an SQL script named after it (`write` is the binding), and notes where. */
 export async function exportRow(ed: Flow, o: { kind: string; entry: number; name: string; unsaved: boolean; write: (entries: number[], file: string) => Promise<string> }) {
+	if (ui.realm) {
+		ed.error = realmSQL
+		return
+	}
 	ed.error = ''
 	try {
 		const fallback = `${o.kind}-${o.entry}`
@@ -42,6 +47,10 @@ export async function exportRow(ed: Flow, o: { kind: string; entry: number; name
 
 /** Asks for a script (leaving the open row first) and plans its import: `set` gets the path and the plan. */
 export function askImport<P>(ed: Flow, o: { pick: () => Promise<string>; plan: (path: string) => Promise<P>; set: (p: { path: string; plan: P }) => void }) {
+	if (ui.realm) {
+		ed.error = realmSQL
+		return
+	}
 	ed.leave(async () => {
 		ed.error = ''
 		ed.note = ''

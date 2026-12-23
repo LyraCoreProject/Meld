@@ -40,12 +40,10 @@ func (a *App) Graveyards(mapID uint32) (GraveyardList, error) {
 	if res.Graveyards, err = vmangos.ReadGraveyards(dbc, mapID); err != nil {
 		return res, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	var top uint32
 	var serverDBC []byte
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if top, err = vmangos.GraveyardExtras(server, res.Graveyards); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -71,7 +69,7 @@ func (a *App) SaveGraveyards(rows []vmangos.Graveyard, remove []uint32) (AreaSav
 	if err != nil {
 		return res, err
 	}
-	if !hasDB(server) {
+	if !a.hasDB(server) {
 		return res, errors.New("graveyards are the server's: set the VMaNGOS server folder first")
 	}
 	dataDir, err := a.clientDataDir()

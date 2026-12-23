@@ -293,15 +293,31 @@ func (a *App) shutdown() {
 	}
 }
 
-// VmangosPath returns the VMaNGOS server folder map exports are written for, or "".
-func (a *App) VmangosPath() string {
+var errLyraUnsupported = errors.New("not yet supported on a LyraCore realm")
+
+// vmangosFolder is the only reader of the saved folder. Keep it on disk for
+// later, but never use it while a session or Preferences selects a Realm.
+// Check the setting itself, even if the Realm or its token is unavailable.
+func (a *App) vmangosFolder() (string, error) {
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
-	return a.cfg.VmangosPath
+	if a.lyraSession != nil || a.cfg.LyraCore.URL != "" {
+		return "", errLyraUnsupported
+	}
+	return a.cfg.VmangosPath, nil
+}
+
+// VmangosPath returns the VMaNGOS server folder map exports are written for, or "".
+func (a *App) VmangosPath() string {
+	server, _ := a.vmangosFolder()
+	return server
 }
 
 // BrowseVmangosFolder lets the user pick a VMaNGOS server folder. Returns "" if cancelled.
 func (a *App) BrowseVmangosFolder() (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	return a.openDirectory(dialogOptions{
 		Title:            "Select the VMaNGOS server folder",
 		DefaultDirectory: a.VmangosPath(),
@@ -310,6 +326,9 @@ func (a *App) BrowseVmangosFolder() (string, error) {
 
 // SetVmangosPath checks that path is a VMaNGOS server folder and remembers it. "" forgets it.
 func (a *App) SetVmangosPath(path string) error {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if path != "" {
 		if err := vmangos.CheckServer(path); err != nil {
 			return err
@@ -346,16 +365,9 @@ func (a *App) clientDataDir() (string, error) {
 
 // VMaNGOS-only bindings must not fall back to its database when a realm is configured.
 func (a *App) serverAndData() (string, string, error) {
-	if a.LyraCore().URL != "" {
-		return "", "", errors.New("not yet supported on a LyraCore realm")
-	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
-	// An external database (#856) needs no server folder: server is then "" and the databases come
-	// from its mangosd.conf.
-	if server == "" && !externalOn() {
-		return "", "", errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
+	server, err := a.serverRoot()
+	if err != nil {
+		return "", "", err
 	}
 	dataDir, err := a.clientDataDir()
 	return server, dataDir, err

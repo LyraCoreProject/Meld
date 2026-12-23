@@ -7,18 +7,14 @@ import { ui } from './editor.svelte'
 
 const running: { label: string; detail: string; now: boolean }[] = []
 
-// Whether a LyraCore realm is set: the database editors' and the spawns' saves then update the
-// running realm, which shows them at once, so the bar says so and shows without the delay.
-let realm = false
-
 /** Tells the saves whether a LyraCore realm is set (`App.svelte` at start, the LyraCore Realm dialog). */
 export function setRealmSaves(on: boolean) {
-	realm = on
+	ui.realm = on
 }
 
 /** Whether a LyraCore realm is set (setRealmSaves), so the spawns' saves go to it rather than SQL. */
 export function realmSaves(): boolean {
-	return realm
+	return ui.realm
 }
 
 function show() {
@@ -38,7 +34,7 @@ export function startSaving(label: string): () => void {
  * "Updating the realm" over `label` and shows at once. Without a realm it is `startSaving(label)`.
  */
 export function startRealmSaving(label: string): () => void {
-	if (!realm) return startSaving(label)
+	if (!ui.realm) return startSaving(label)
 	return begin({ label: 'Updating the realm', detail: label, now: true })
 }
 

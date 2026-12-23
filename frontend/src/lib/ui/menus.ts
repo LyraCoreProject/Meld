@@ -24,6 +24,7 @@ import type * as doodadBrushIo from '../tools/DoodadBrushTool'
 import { serverControls, serverHeader } from '../io/serverMenu'
 import { growableSides, type Side } from '../io/regionGrow'
 import { GRAPHICS_PRESETS, applyPreset, presetOf } from '../state/graphicsPresets'
+import { realmUnavailable } from './realm'
 import { keysOf, type CommandId } from './commands'
 
 export type MenuItem =
@@ -186,7 +187,7 @@ export function buildMenus(ctx: MenuContext): Menu[] {
 	const biome = prefs.biomes.find((b) => b.name === prefs.biome) ?? prefs.biomes[0] ?? null
 	const server = serverControls(ui.serverStatus, ui.serverAction)
 
-	return [
+	const menus: Menu[] = [
 		{
 			name: 'File',
 			items: [
@@ -251,13 +252,13 @@ export function buildMenus(ctx: MenuContext): Menu[] {
 								run: withEngine((e) => io.extendRegion(e, side)),
 							})),
 							{ kind: 'sep' as const },
-							{ kind: 'action' as const, label: 'Save Spawns to Database…', ...hostOnly(ctx, !backend || ui.busy || !ui.spawnChanges), run: () => (ui.dialog = 'saveSpawns') },
+							{ kind: 'action' as const, label: ui.realm ? 'Save Spawns to Realm…' : 'Save Spawns to Database…', ...hostOnly(ctx, !backend || ui.busy || !ui.spawnChanges), run: () => (ui.dialog = 'saveSpawns') },
 							{ kind: 'action' as const, label: 'Export Spawn SQL…', ...hostOnly(ctx, !backend || ui.busy || !ui.spawnChanges), run: withEngine((e) => io.exportSpawnSql(e)) },
 						]
 					: []),
 				{ kind: 'sep' },
 				// The local server (#857): its database, login and world servers together, as start-server.bat does.
-				{ kind: 'header', label: serverHeader(ui.serverStatus, ui.serverAction) },
+				{ kind: 'header', label: ui.realm ? 'Server controls unavailable on a LyraCore Realm' : serverHeader(ui.serverStatus, ui.serverAction) },
 				{ kind: 'action', label: 'Start Server', disabled: !server.start, run: () => io.controlServer('start') },
 				{ kind: 'action', label: 'Stop Server', disabled: !server.stop, run: () => io.controlServer('stop') },
 				{ kind: 'action', label: 'Restart Server', disabled: !server.restart, run: () => io.controlServer('restart') },
@@ -780,4 +781,14 @@ export function buildMenus(ctx: MenuContext): Menu[] {
 			],
 		},
 	]
+	if (ui.realm) {
+		for (const menu of menus) {
+			menu.items = menu.items.map((item) => {
+				if (item.kind !== 'action' && item.kind !== 'check') return item
+				const title = realmUnavailable.get(item.label)
+				return title ? { kind: 'action', label: item.label, title, disabled: true, run: () => act.setStatus(title, 8000) } : item
+			})
+		}
+	}
+	return menus
 }

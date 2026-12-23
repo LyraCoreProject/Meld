@@ -227,9 +227,7 @@ func (a *App) ListItemDisplays() ([]vmangos.ItemDisplayEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	return vmangos.ListItemDisplays(server, dataDir)
 }
 
@@ -273,9 +271,7 @@ func (a *App) EquipBonuses() ([]vmangos.EquipBonusKind, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	return vmangos.EquipBonuses(server, dataDir)
 }
 

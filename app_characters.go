@@ -15,9 +15,10 @@ import (
 // serverRoot is the VMaNGOS server folder, for a binding that reads the server's databases only; ""
 // while an external database (#856) is connected without a folder set.
 func (a *App) serverRoot() (string, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server, err := a.vmangosFolder()
+	if err != nil {
+		return "", err
+	}
 	if server == "" && !externalOn() {
 		return "", errors.New("set the VMaNGOS server folder first (Edit › Preferences › Folders)")
 	}
