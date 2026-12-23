@@ -1,5 +1,6 @@
 // Save an item and a creature through a disposable Realm's packaged editor, and check its menu refusals.
 // tier: manual
+// timeout: 300
 // touches: frontend/src/components/ItemEditor.svelte, frontend/src/components/CreatureEditor.svelte, frontend/src/lib/ui/realm.ts, frontend/probes/run.mjs
 
 const env = window.__probeEnv
