@@ -94,7 +94,6 @@ func TestNoTestWritesRealClient(t *testing.T) {
 func TestGuardCatchesRealClientWrite(t *testing.T) {
 	bad := `package x
 import ("os"; "testing")
- 
 func TestA(t *testing.T) {
 	dir := os.Getenv("WOW_DIR")
 	dataDir, _ := wow.ResolveDataDir(dir)
@@ -119,7 +118,6 @@ func TestCreatedGUIDLive(t *testing.T) {
 }`
 	good := `package x
 import ("os"; "testing")
- 
 func TestA(t *testing.T) {
 	read := os.Getenv("WOW_DIR")
 	out := t.TempDir()
@@ -342,24 +340,33 @@ func TestVMaNGOSFolderReadsGoThroughGuard(t *testing.T) {
 			if fn != nil && path == "app.go" && fn.Name.Name == "vmangosFolder" {
 				continue
 			}
-			writes := map[ast.Expr]bool{}
+			getterOrWrite := map[ast.Expr]bool{}
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.AssignStmt:
 					if x.Tok == token.ASSIGN {
 						for _, lhs := range x.Lhs {
-							writes[lhs] = true
+							getterOrWrite[lhs] = true
 						}
 					}
 				case *ast.CallExpr:
 					// Calls to the guarded public getter are fine.
-					writes[x.Fun] = true
+					getterOrWrite[x.Fun] = true
 				case *ast.SelectorExpr:
-					if x.Sel.Name == "VmangosPath" && !writes[x] {
-						t.Errorf("%s: read the folder through vmangosFolder", set.Position(x.Pos()))
-					}
-					if id, ok := x.X.(*ast.Ident); ok && id.Name == "vmangos" && (x.Sel.Name == "SetExternal" || x.Sel.Name == "External") && path != "app_external.go" {
-						t.Errorf("%s: route external database access through app_external.go", set.Position(x.Pos()))
+					switch x.Sel.Name {
+					case "VmangosPath":
+						if !getterOrWrite[x] {
+							t.Errorf("%s: read the folder through vmangosFolder", set.Position(x.Pos()))
+						}
+					case "SetExternal", "External", "ReadExternal", "PingExternal":
+						if id, ok := x.X.(*ast.Ident); ok && id.Name == "vmangos" && path != "app_external.go" {
+							t.Errorf("%s: route external database access through app_external.go", set.Position(x.Pos()))
+						}
+					case "WorldRunning":
+						// An empty server folder alone does not stop the process check.
+						if path != "app_characters.go" && (fn == nil || !slices.Contains([]string{"worldRunning", "reloadWorld", "PlayHere", "LaunchGameAt", "consoleSession", "GameCharacter", "CharacterQuest"}, fn.Name.Name)) {
+							t.Errorf("%s: check the server through App.worldRunning", set.Position(x.Pos()))
+						}
 					}
 				}
 				return true
@@ -474,5 +481,23 @@ func TestBenillaLaunchSelectsLocalRealm(t *testing.T) {
 	}
 	if s.ServerRoot != "" || !slices.Contains(run.env, "WOW_REALM=Selected") {
 		t.Error("Benilla did not select the local Realm")
+	}
+}
+
+func TestRealmAndExternalDatabaseAreExclusive(t *testing.T) {
+	a := &App{}
+	conf := filepath.Join(t.TempDir(), "missing.conf")
+	vmangos.SetExternal(conf)
+	t.Cleanup(func() { vmangos.SetExternal("") })
+	if err := a.SetLyraCore("realm", "", ""); !errors.Is(err, errDisconnectExternal) {
+		t.Fatalf("switch with external database connected: %v", err)
+	}
+	// A stale external connection must not activate optional database reads.
+	a.cfg.LyraCore.URL = "realm"
+	if a.hasDB("") || a.ExternalDatabaseInfo().Conf != "" {
+		t.Fatal("external database visible on Realm")
+	}
+	if weather, err := a.ZoneWeather(); err != nil || weather.Server {
+		t.Fatalf("unexpected weather database read: %v", err)
 	}
 }

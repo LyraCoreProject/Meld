@@ -21,6 +21,8 @@ import (
 // says while an external database is connected.
 var errExternal = errors.New("this is off while Meld is connected to an external database, since it writes into the local server folder or drives the local server (File › Disconnect External Database)")
 
+var errDisconnectExternal = errors.New("disconnect the external database before choosing a LyraCore realm")
+
 // errExternalRoutes is SaveTaxi's errExternal: the stops are database rows, the routes server files.
 var errExternalRoutes = errors.New("flight routes go into the server folder's data, which is off while Meld is connected to an external database: save the stops alone, or disconnect first")
 

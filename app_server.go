@@ -94,5 +94,9 @@ func (a *App) controlServer(do func(game.Session) error) error {
 		return errors.New("the server is already being started or stopped")
 	}
 	defer a.serverControl.Store(false)
+	// A Realm could have been selected between serverSession and the reservation.
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	return do(s)
 }

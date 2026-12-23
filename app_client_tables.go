@@ -331,6 +331,9 @@ func (a *App) ZoneWeather() (ZoneWeatherList, error) {
 
 // applySQL runs script in the server's world database.
 func (a *App) applySQL(server, script string) error {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if a.runSQL != nil {
 		return a.runSQL(server, script)
 	}
