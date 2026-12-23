@@ -327,6 +327,17 @@ This change does not alter that packet.
 
 ## Tests
 
+### Disposable Realm
+
+LyraCore's `native-host/editor.py` runs `TestLyraEditorLive` on a fresh Realm, kills the Host,
+restarts it and runs the read checks again. Pass the driver `--host`, `--module`, `--importer`
+and `--meld` with paths to the built binaries, Module and this checkout. See LyraCore's
+`docs/testing.md` for the command. No client folder is needed.
+
+The driver sets `LYRA_THROWAWAY=1`, `LYRA_URL`, `LYRA_DATABASE`, `LYRA_TOKEN_FILE`, `LYRA_STATE`
+and `LYRA_PHASE` (write or read). The write phase changes the Realm and leaves the edits there.
+Never point it at an existing Realm. Both phases refuse port 3000.
+
 ### Spawns
 
 - Unit: `internal/stdb` (`TestSQLReadsRowsByColumn`: a u64 guid, a float, a string and a Timestamp read
@@ -334,10 +345,6 @@ This change does not alter that packet.
   `LowGUID` and back and stay under 2^53), `internal/vmangos` `TestLyraEdits*` (the operator SpawnEdits
   a save sends: add, change, delete, a creature recreated under another entry, a patrol, the fields
   LyraCore lacks, the call's limits).
-- Live: start the local realm (`./lyracore dev up` in LyraCore), then `LYRA_URL=http://127.0.0.1:3000
-  LYRA_TOKEN_FILE=<LyraCore>/.lyracore/native-owner-token WOW_DIR=<client> go test ./internal/vmangos -run
-  TestReadLyraSpawnsLive -v` reads Azeroth tile (32, 48), Northshire: on 2026-10-22 308 spawns (235
-  monsters, 21 NPCs, 52 objects), all named and modelled, 16 with a patrol.
 - In the app: `./lyracore editor` in LyraCore, open Northshire, move a creature, Save Spawns; the status
   says "live now" and the creature stands at its new place in the game without a restart.
 - By hand with curl: `curl -H "Authorization: Bearer $T" --data "SELECT * FROM game_creature_spawn WHERE
@@ -353,15 +360,6 @@ This change does not alter that packet.
   base reads, overlays, separate pending queues and a sandbox copy that is not a link to Meld's patch.
   `TestLyraClientPatchChoice` covers session settings, saved settings and unchanged VMaNGOS selection,
   including a session whose token cannot be read.
-- `TestApplyLyraItemEditsLive` creates an item, renames it, changes strength, replaces a vendor list
-  and reads both back. It restores the vendor list but leaves the created item because the reducer
-  has no item delete. Run only against a disposable realm with a creature template already seeded:
-  `LYRA_THROWAWAY=1 LYRA_URL=http://127.0.0.1:<free-port> LYRA_DATABASE=<database>
-  LYRA_TOKEN_FILE=<operator-token-file> WOW_DIR=<client> go test ./internal/vmangos -run
-  '^TestApplyLyraItemEditsLive$' -v`. Port 3000 is refused. Build and publish the Module from PR 879
-  into that disposable realm and claim its Operator first. Neither this test nor its setup belongs
-  on an existing realm. Creation readback has the concurrent-Operator race documented in
-  "LyraCore items and vendors" above.
 - Manual checks still needed: open an item and the Shop tab with no VMaNGOS path, save and see
   "Live now", see unsupported values reported, and inspect a connected client's tooltip and wearer
   stats. Change an item icon, then confirm ItemDisplayInfo.dbc is in patch-4 while patch-3 is
@@ -373,7 +371,7 @@ This change does not alter that packet.
 `internal/vmangos/testdata/lyracore-requests.json` against the request structs. Append
 `-update` to regenerate the file on a POSIX host with Python 3. Each key names a reducer.
 A separate test file can register more examples in `init` with `lyraRequests[name] = []any{edits}`.
-Spell examples come from a synthetic compiler through the save and create paths. LyraCore
+Spell edits are not in it: LyraCore's importer writes them and Meld sends them on unchanged. LyraCore
 can decode the fixture against its Module without a client or a running Realm.
 
 `go test ./internal/vmangos -run 'TestLyraCreature' -count=1` checks full-row mapping,
@@ -382,20 +380,6 @@ counts, spell-list conversion, reducer JSON, unsupported values, Refusals, fresh
 creation copies and cache invalidation. The HTTP test realm accepts SELECT reads and only the
 creature reducer endpoint. `go test -short .` includes sandbox and unavailable-editor checks,
 with a VMaNGOS folder deliberately configured alongside the realm.
-
-`TestApplyLyraCreatureEditsLive` needs `LYRA_URL`, `LYRA_TOKEN_FILE`, `WOW_DIR`,
-`LYRA_THROWAWAY=1` and optionally `LYRA_DATABASE`. It refuses port 3000. Use a disposable realm
-running LyraCore PR 880 with `debug_reducers,package_test_fixture`. The blank Module needs a
-faction template 35 fixture; the reducer checks references. Prepare that faction before the test.
-The test creates a template, saves its name, NPC flags and two displays, sets two fixture spells,
-reads everything back, copies the creature with its displays and spells, then clears spells. It leaves created templates because there is no delete.
-It sends every creature mutation through `operator_apply_creature_edits`.
-
-The October 28, 2026 run built Module `f7c03e97a036601fe4b3085d34f9675521c92817` from a
-scratch copy, published it to an in-memory standalone on port 59697, and claimed the Operator.
-The standalone's installed CLI uses explicit JWT private/public key paths instead of a key
-directory flag. One faction fixture row was inserted before the live test, outside Meld.
-The final live test passed. No production realm was used.
 
 Manual checks still needed: edit and save a creature through Wails, see its model and scale in
 Meld and the 1.12.1 client, confirm WDB pruning after an actual game exit, and confirm that the
