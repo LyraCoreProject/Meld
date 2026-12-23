@@ -36,14 +36,13 @@ export smoke_out="$PWD/build/linux-smoke"
 mkdir -p "$smoke_out"
 scratch=$(mktemp -d)
 server_pid=
-cleanup() {
+trap '
     if [[ -n $server_pid ]]; then
         kill "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
     fi
     rm -rf "$scratch"
-}
-trap cleanup EXIT
+' EXIT
 
 export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
 export XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime"
