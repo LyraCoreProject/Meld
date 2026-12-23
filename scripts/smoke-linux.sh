@@ -73,6 +73,7 @@ done
 
 # The Wails server defaults to localhost. Run the probe against this binary
 # explicitly so the runner cannot start a Vite dev server as a fallback.
+export WAILS_SERVER_HOST=localhost
 export MELD_URL='http://localhost:34115/?nosave&nosession&defaults'
 build/bin/Meld-page >"$smoke_out/server.log" 2>&1 &
 server_pid=$!

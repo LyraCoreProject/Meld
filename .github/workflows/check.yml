@@ -77,20 +77,22 @@ jobs:
           ldd build/bin/Meld
           mkdir -p build/linux-package
           cp build/bin/Meld LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md build/linux-package/
-          cd build/linux-package
-          sha256sum Meld | tee SHA256SUMS
+          (cd build/linux-package && sha256sum Meld | tee SHA256SUMS)
+          # Preserve the executable bit when GitHub wraps the artifact in a zip.
+          tar -C build/linux-package -czf build/meld-linux-x86_64.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
           name: meld-linux-x86_64
-          path: build/linux-package/
+          path: build/meld-linux-x86_64.tar.gz
           if-no-files-found: error
           compression-level: 0
       - name: Build the browser server
         run: CGO_ENABLED=0 make dev-page-build
       - name: Launch the desktop and browser server with an unreachable Realm
+        id: smoke
         run: bash scripts/smoke-linux.sh
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.smoke.outcome != 'skipped'
         with:
           name: meld-linux-smoke
           path: build/linux-smoke/
