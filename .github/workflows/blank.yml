@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        snapshot: ['2026/10/12', '2026/10/14', '2026/12/22']
+        snapshot: ['2026/10/14', '2026/12/22']
     container: archlinux:latest
     steps:
       - name: Install one day's packages
@@ -20,7 +20,10 @@ jobs:
           echo 'Server=https://archive.archlinux.org/repos/${{ matrix.snapshot }}/$repo/os/$arch' >/etc/pacman.d/mirrorlist
           pacman -Syyuu --noconfirm >/dev/null
           pacman -S --noconfirm --needed git tar webkit2gtk-4.1 xorg-server-xvfb xorg-xauth imagemagick mesa sway grim dbus ttf-dejavu which procps-ng >/dev/null
-          pacman -Q webkit2gtk-4.1 mesa gtk3
+          pacman -S --noconfirm --needed kwin libcap spectacle >/dev/null
+          setcap -r "$(readlink -f /usr/bin/sway)" || true
+          setcap -r /usr/bin/kwin_wayland || true
+          pacman -Q webkit2gtk-4.1 mesa gtk3 kwin sway
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:

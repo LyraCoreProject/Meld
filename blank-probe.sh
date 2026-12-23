@@ -32,10 +32,11 @@ one() {
   fi 2>&1 | grep RESULT || echo "RESULT $name did not run"
 }
 D=WEBKIT_DISABLE_DMABUF_RENDERER
-for w in x11 wayland; do
+for w in wayland; do
   one $w asreleased NOTHING=1
   one $w dmabufon $D=0
   one $w forceshm $D=0 WEBKIT_DMABUF_RENDERER_FORCE_SHM=1
+  one $w wowdebug WAYLAND_DEBUG=1
   one $w gdkgl $D=0 GDK_GL=always
   one $w nocomp $D=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
 done
