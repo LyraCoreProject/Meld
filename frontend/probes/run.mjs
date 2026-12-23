@@ -57,6 +57,8 @@ const APP_JS = join(here, '..', 'src', 'lib', 'wails', 'App.ts')
 
 const args = process.argv.slice(2)
 let shotDir = null
+// A packaged page has no dev console hooks. Its probe uses the DOM and bindings directly.
+let pageOnly = false
 let profiling = false
 let traceDir = null
 let touching = null
@@ -69,7 +71,8 @@ for (let i = 0; i < args.length; i++) {
 	if (args[i] === '--shot') {
 		shotDir = args[++i]
 		if (!shotDir || shotDir.startsWith('--')) fail('--shot needs a folder to save the pictures in, e.g. --shot out')
-	} else if (args[i] === '--profile') profiling = true
+	} else if (args[i] === '--page-only') pageOnly = true
+	else if (args[i] === '--profile') profiling = true
 	else if (args[i] === '--restart-page') restartPage = true
 	else if (args[i] === '--trace') {
 		traceDir = args[++i]
@@ -684,7 +687,7 @@ async function main() {
 		let bodyStart = Infinity
 		try {
 			await send('Page.navigate', { url: PAGE })
-			await evaluate(`(async () => { for (let i = 0; i < 600; i++) { if (window.__engine && window.__loadScene) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error('the page never set up __engine') })()`, 90_000)
+			if (!pageOnly) await evaluate(`(async () => { for (let i = 0; i < 600; i++) { if (window.__engine && window.__loadScene) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error('the page never set up __engine') })()`, 90_000)
 			const body = readFileSync(file, 'utf8')
 			const limit = Math.max(TIMEOUT, (parseHeader(body).timeout ?? 0) * 1000)
 			if (profiling) {
@@ -701,7 +704,7 @@ async function main() {
 			const probeEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === 'PERF_WINDOWS' || k.startsWith('PROBE_')))
 			// bench-baseline.json (#429) reaches the page the same way, for `bench`'s guard.
 			const benchBaseline = readFileSync(join(here, 'bench-baseline.json'), 'utf8')
-			const prefix = `(async () => {\nwindow.__probeEnv = ${JSON.stringify(probeEnv)};\nwindow.__benchBaseline = ${benchBaseline};\n${lib}\n;await P.flyingStart();\nreturn await (async () => {\n`
+			const prefix = `(async () => {\nwindow.__probeEnv = ${JSON.stringify(probeEnv)};\nwindow.__benchBaseline = ${benchBaseline};\n${pageOnly ? '' : `${lib}\n;await P.flyingStart();`}\nreturn await (async () => {\n`
 			bodyStart = prefix.split('\n').length
 			try {
 				const value = await evaluate(`${prefix}${body}\n})()\n})()`, limit).catch((err) => {
@@ -791,7 +794,7 @@ async function main() {
 		// A failure gets one more try in a fresh page (a new Chrome when the page was lost), so a probe that fails only in a
 		// long run is reported flaky instead of failing the run, and a real break still fails twice (#388). A timeout of the
 		// probe's body or an error in its own code is not retried (#628, `noRetryReason`): it would only double the wait.
-		const noRetry = out.ok ? '' : noRetryReason(out)
+		const noRetry = out.ok ? '' : pageOnly ? 'capture the original page on failure' : noRetryReason(out)
 		if (noRetry) out.notRetried = noRetry
 		else if (!out.ok) {
 			const first = out
@@ -814,7 +817,7 @@ async function main() {
 			if (out.ok) out = { ...out, flaky: true, firstFailure: first.error ?? first.pageErrors?.[0] ?? 'ok: false', ...(first.step ? { firstStep: first.step } : {}), first: firstAttempt(first) }
 			else out = { ...out, retried: true, first: firstAttempt(first) }
 		}
-		await recover().catch((e) => console.error(`probe: could not restart Chrome: ${e.message}`))
+		if (!pageOnly) await recover().catch((e) => console.error(`probe: could not restart Chrome: ${e.message}`))
 		// The app restarted under the probe (a Go change rebuilt by wails3 dev, maybe another session's, #656): name it, so a
 		// lost page or a failure here is read as the restart rather than the probe's own fault.
 		const bootAfter = await devStarted()
@@ -833,7 +836,7 @@ async function main() {
 			mkdirSync(shotDir, { recursive: true })
 			// lib.js stops the app's loop, so the canvas holds the probe's last stepped frame: draw one more
 			// (and wait for the GPU) so the capture shows the state the probe ended in (#274).
-			await evaluate(`(async () => {
+			if (!pageOnly) await evaluate(`(async () => {
 				const e = window.__engine
 				if (!e) return
 				e.debug.frame()

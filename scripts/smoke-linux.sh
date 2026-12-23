@@ -12,7 +12,7 @@ if [[ ${1:-} == desktop ]]; then
         if ! kill -0 "$pid"; then
             break
         fi
-        if grep -Fqs 'console.warn debug log on (MELD_DEBUG_LOG)' "$XDG_CACHE_HOME"/Meld/logs/*.log; then
+        if grep -Fqs 'Welcome! RMB orbit' "$XDG_CACHE_HOME"/Meld/logs/*.log; then
             loaded=true
             break
         fi
@@ -21,7 +21,7 @@ if [[ ${1:-} == desktop ]]; then
 
     # Capture the desktop even if the loading assertion fails. WebKit's pixels
     # are diagnostic, since software GL may load the page without painting it.
-    sleep 2
+    sleep 6
     timeout 10s import -window root "$smoke_out/desktop.png"
     if ! "$loaded"; then
         echo 'Meld did not log that its frontend mounted' >&2
@@ -63,7 +63,7 @@ with socket.socket() as sock:
 PY
 
 desktop_status=0
-dbus-run-session -- xvfb-run -a -s '-screen 0 1600x900x24' bash "$0" desktop || desktop_status=$?
+WEBKIT_DISABLE_DMABUF_RENDERER=1 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x900x24' bash "$0" desktop || desktop_status=$?
 for log in "$XDG_CACHE_HOME"/Meld/logs/*.log; do
     if [[ -f $log ]]; then
         cp "$log" "$smoke_out/desktop-session.log"
@@ -84,7 +84,19 @@ for ((attempt = 0; attempt < 20; attempt++)); do
     sleep 1
 done
 grep -Fx 'window.__meldServerMode = true' "$scratch/backend.js"
-timeout 55s bun frontend/probes/run.mjs scripts/linux-server-smoke.js --shot "$smoke_out" | tee "$smoke_out/probe.log"
+probe_status=0
+PROBE_TIMEOUT=20 timeout 55s bun frontend/probes/run.mjs --page-only scripts/linux-server-smoke.js --shot "$smoke_out" \
+    2>&1 | tee "$smoke_out/probe.log" || probe_status=$?
+if [[ ! -s $smoke_out/linux-server-smoke.png ]]; then
+    # If the runner lost Chrome, capture the page in a fresh headless instance.
+    timeout 20s google-chrome --headless=new --use-angle=swiftshader --enable-unsafe-swiftshader \
+        --user-data-dir="$scratch/diagnostic-chrome" --window-size=1400,900 \
+        --timeout=10000 --screenshot="$smoke_out/browser-diagnostic.png" "$MELD_URL" \
+        >"$smoke_out/browser-diagnostic.log" 2>&1 || true
+fi
+if ((probe_status != 0)); then
+    exit "$probe_status"
+fi
 test -s "$smoke_out/linux-server-smoke.png"
 kill -0 "$server_pid"
 exit "$desktop_status"
