@@ -116,7 +116,10 @@ test('a Realm paste drops the pool without requesting an entry from the world da
 	const actions = new SpawnActions(host([tab([])]))
 	ui.realm = true
 	try {
-		const ids = await actions.pasteIds({ creatures: 0, objects: 0, pools: true })
+		const ids = await actions.pasteIds({ creatures: 2, objects: 1, pools: true })
+		assert.equal(ids.guid('creature'), 2 ** 48)
+		assert.equal(ids.guid('creature'), 2 ** 48 + 1)
+		assert.equal(ids.guid('object'), 2 ** 48)
 		assert.equal(ids.pool(), 0)
 	} finally {
 		ui.realm = false

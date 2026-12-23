@@ -259,3 +259,38 @@ func jsonUint(v uint64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestLyraEditsRespawn(t *testing.T) {
+	orig := Spawn{Kind: Creature, GUID: 7, Entry: 100, RespawnMin: 30, RespawnMax: 90}
+	s := orig
+	s.X = 12
+	got, res := lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
+	if !strings.Contains(got, `"respawn_secs":30,"rest":null`) || len(res.Skipped) != 0 {
+		t.Fatalf("moving a creature with a range: %s %+v", got, res)
+	}
+	s.RespawnMin, s.RespawnMax = 15, 60
+	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
+	if !strings.Contains(got, `"respawn_secs":30,"rest":null`) || !strings.Contains(strings.Join(res.Skipped, " "), "respawn range") {
+		t.Fatalf("must preserve and report an unsupported range: %s %+v", got, res)
+	}
+	s.RespawnMax, orig.RespawnMax = 0, 0
+	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
+	if !strings.Contains(got, `"respawn_secs":15,"rest":null`) || len(res.Skipped) != 0 {
+		t.Fatalf("fixed delay: %s %+v", got, res)
+	}
+	s.Kind, orig.Kind = GameObject, GameObject
+	got, res = lyraJSON(t, []Edit{{Spawn: s, Original: &orig}}, nil)
+	if strings.Contains(got, "respawn") || !strings.Contains(strings.Join(res.Skipped, " "), "game object respawn time") {
+		t.Fatalf("unsupported object delay: %s %+v", got, res)
+	}
+}
+
+func TestLyraEditsTemporaryGUID(t *testing.T) {
+	s := Spawn{Kind: Creature, GUID: 1 << 48, Entry: 100}
+	if _, _, err := lyraEdits([]Edit{{Spawn: s}}, nil); err == nil {
+		t.Fatal("a temporary guid must never address a Realm row")
+	}
+	if _, res := lyraJSON(t, []Edit{{Spawn: s, Created: true}}, nil); res.Added != 1 {
+		t.Fatalf("expected a create: %+v", res)
+	}
+}

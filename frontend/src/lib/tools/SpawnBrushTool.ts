@@ -85,7 +85,7 @@ export class SpawnBrushTool implements Tool {
 	}
 
 	onDown(ctx: ToolContext, hit: THREE.Vector3 | null, e: PointerEvent) {
-		if (!hit) return
+		if (!hit || !ctx.spawns.canEdit()) return
 		const brush = this.brush
 		if (!brush.entries.length) {
 			setStatus("The spawn brush has no creatures yet: pick some in the browser's Creatures tab below.", 6000)
@@ -105,7 +105,7 @@ export class SpawnBrushTool implements Tool {
 	}
 
 	tick(ctx: ToolContext, _dt: number, hit: THREE.Vector3 | null) {
-		if (!hit || !this.cmds) return
+		if (!hit || !this.cmds || !ctx.spawns.canEdit()) return
 		if (this.erasing) {
 			this.erase(ctx, hit)
 			return
@@ -128,6 +128,7 @@ export class SpawnBrushTool implements Tool {
 		const n = cmds.length
 		const label = this.erasing ? `Erase ${n} creature${n === 1 ? '' : 's'}` : `Spawn brush (${n} creature${n === 1 ? '' : 's'})`
 		ctx.history.push({
+			spawns: true,
 			label,
 			undo: () =>
 				spawnsBatch(ctx.spawns, () => {

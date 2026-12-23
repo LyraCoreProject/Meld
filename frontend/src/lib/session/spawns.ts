@@ -249,7 +249,7 @@ export class SpawnSync {
 			L.add(w, orig ? cloneSpawn(orig) : w)
 			return
 		}
-		L.touch(s)
+		if (!L.touch(s)) return
 		// The sender's row whole: a field it lacks goes here too.
 		for (const k of Object.keys(s)) if (!(k in w)) Reflect.deleteProperty(s, k)
 		Object.assign(s, w)

@@ -461,7 +461,7 @@ export class SelectTool implements Tool {
 			const surf = ctx.floor()
 			const p = s?.waypoints?.[pd.i]
 			if (!s || !surf || !p || !ctx.terrain.contains(surf.point.x, surf.point.z)) return
-			ctx.spawns.touch(s)
+			if (!ctx.spawns.touch(s)) return
 			s.waypoints = withPoint(s.waypoints, pd.i, { ...p, x: surf.point.x, y: surf.point.y, z: surf.point.z })
 			ctx.spawns.refresh(s)
 			pd.moved = true
@@ -475,7 +475,7 @@ export class SelectTool implements Tool {
 			const x = surf.point.x + sd.dx
 			const z = surf.point.z + sd.dz
 			if (!ctx.terrain.contains(x, z)) return
-			ctx.spawns.touch(s)
+			if (!ctx.spawns.touch(s)) return
 			// A spawn stands on what is under the cursor: the ground where it is, or a building's floor.
 			s.x = x
 			s.z = z
@@ -567,6 +567,7 @@ export class SelectTool implements Tool {
 			const after = s.waypoints
 			syncSpawnUi(layer)
 			ctx.history.push({
+				spawns: true,
 				label: `Move path point (${s.name})`,
 				undo: () => applySpawn(layer, pd.key, { waypoints: pd.before }),
 				redo: () => applySpawn(layer, pd.key, { waypoints: after }),
@@ -585,12 +586,12 @@ export class SelectTool implements Tool {
 			const slot = slotFieldsAt(layer.spawns, s, s.x, s.z)
 			if (slot) {
 				// Touched, so the slot goes out with the move to a shared session (#1020) and counts as an edit.
-				layer.touch(s)
+				if (!layer.touch(s)) return
 				Object.assign(s, slot)
 			}
 			const after: SpawnFields = { x: s.x, y: s.y, z: s.z, followDist: s.followDist, followAngle: s.followAngle }
 			syncSpawnUi(layer)
-			ctx.history.push({ label: `Move ${s.name}`, undo: () => applySpawn(layer, sd.key, sd.before), redo: () => applySpawn(layer, sd.key, after) })
+			ctx.history.push({ spawns: true, label: `Move ${s.name}`, undo: () => applySpawn(layer, sd.key, sd.before), redo: () => applySpawn(layer, sd.key, after) })
 			return
 		}
 		if (this.outline.lasso) {

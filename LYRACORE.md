@@ -41,7 +41,11 @@ Clearing the Realm makes the saved folder available again.
   creature's wander distance or formation, appear under “Not written”.
   A creature given another entry is deleted and created again because its guid holds the entry.
   The save message lists what this drops, including event links, formation, addon values and the
-  respawn range. The editor reloads spawns after additions and replacements.
+  respawn range. Game object respawn times and creature ranges are read-only.
+- During a Realm spawn save, spawn edits and undo/redo pause until the region reloads.
+  A committed save clears spawn history and reapplies unticked edits. Temporary guids start
+  at 2^48, above the Realm’s packed ids. If the reply is lost, Meld reloads and lists the
+  unconfirmed edits for review. It never automatically repeats a create.
 - New and replacement creatures with patrols need a second call. Meld compares the realm's guids
   before and after the first call and matches by entry and placement. If the patrol call fails,
   Save Spawns retries the pending paths on the new guids. If a reload fails, the next save retries

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"Meld/internal/stdb"
 	"Meld/internal/vmangos"
 )
 
@@ -253,10 +254,16 @@ func (a *App) SpawnEditSQL(mapName string, x, y, size int, edits []vmangos.Spawn
 func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.SpawnEdit) (vmangos.Result, error) {
 	if realm, dataDir, err := a.lyraRealmAndData(); err != nil || realm != nil {
 		if err != nil {
-			return vmangos.Result{}, err
+			return vmangos.Result{Live: true, SpawnRefused: err.Error()}, nil
 		}
 		res, err := vmangos.ApplyLyraSpawnEdits(realm, dataDir, mapName, x, y, size, edits)
 		keepSpawnRecord(mapName, ".json", res.SQL)
+		// Distinguish an explicit refusal (including validation before the call)
+		// from a lost response. A rejected bridge promise could mean a commit.
+		var response *stdb.HTTPError
+		if err != nil && (res.SQL == "" || errors.As(err, &response)) {
+			return vmangos.Result{Live: true, SpawnRefused: err.Error()}, nil
+		}
 		return res, err
 	}
 	server, dataDir, err := a.serverForWrite()

@@ -210,7 +210,7 @@ func callLyraSpawns(realm *lyracore.Realm, ops []lyraEdit, res *Result) error {
 	if errors.As(err, &response) {
 		switch response.StatusCode {
 		case stdb.ReducerFailedStatus:
-			return fmt.Errorf("realm refused the spawn batch: %s", response.Body)
+			return fmt.Errorf("realm refused the spawn batch: %w", err)
 		case http.StatusBadRequest:
 			return fmt.Errorf("invalid spawn edits (HTTP 400). Check that Meld and the Realm use matching versions: %w", err)
 		}
@@ -235,6 +235,9 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 	for _, e := range sorted {
 		s := e.Spawn
 		name := label(s)
+		if !e.Created && s.GUID >= 1<<48 {
+			return nil, Result{}, fmt.Errorf("%s still has a temporary guid. Reload the region", name)
+		}
 		if s.Map > MaxGameMap || (!e.Created && s.GUID <= 0) {
 			res.Skipped = append(res.Skipped, name+": not on a map the realm has")
 			continue
@@ -271,9 +274,13 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			ops = append(ops, lyraEdit{"deleteCreature": lyracore.CreatureGUID(s.GUID)})
 		}
 		place := lyraCreature(s)
-		// Changing the minimum also clears the realm's respawn range. Zero is valid on existing rows.
-		if !create && s.RespawnMin == 0 {
-			place.RespawnSecs = 0
+		// Changing the minimum clears a stored maximum even with rest: null.
+		// Preserve both ends of an imported range. Zero is valid on existing rows.
+		if !create {
+			place.RespawnSecs = uint32(s.RespawnMin)
+			if e.Original != nil && e.Original.RespawnMax != 0 {
+				place.RespawnSecs = uint32(e.Original.RespawnMin)
+			}
 		}
 		if create {
 			ops = append(ops, lyraEdit{"createCreature": map[string]any{"entry": uint32(s.Entry), "placement": place}})
@@ -345,7 +352,13 @@ func lyraUnsupported(s Spawn, orig *Spawn) []string {
 		note("scale")
 	}
 	if s.Kind != Creature {
+		if s.RespawnMin != orig.RespawnMin || s.RespawnMax != orig.RespawnMax {
+			note("game object respawn time")
+		}
 		return out
+	}
+	if s.RespawnMax != orig.RespawnMax || (orig.RespawnMax != 0 && s.RespawnMin != orig.RespawnMin) {
+		note("respawn range")
 	}
 	if s.Display != orig.Display || s.Equipment != orig.Equipment || s.StandState != orig.StandState || s.EmoteState != orig.EmoteState || s.SheathState != orig.SheathState {
 		note("look (display, equipment or pose)")

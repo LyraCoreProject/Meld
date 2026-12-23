@@ -178,7 +178,7 @@ export class MapDocument {
 	 * by another document (`Engine.openDocument` refuses), since the session's sync is bound to this one.
 	 */
 	shared = false
-	readonly history = new History()
+	readonly history = new History(() => this.spawnLayer.canEdit())
 	/**
 	 * What the client was last known to hold of this region (#214): the compile fingerprint
 	 * (`Engine.regionKey`) when it was opened from the client or last compiled, and the history's

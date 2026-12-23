@@ -77,7 +77,13 @@ export interface SpawnHost {
  */
 export class SpawnActions {
 	/** The guid the next placed spawn of each kind gets; 0 until the world database has been asked. */
-	private next: Record<SpawnKind, number> = { creature: 0, object: 0 }
+	private databaseNext: Record<SpawnKind, number> = { creature: 0, object: 0 }
+	// The Realm reserves the low 48 bits for real guids (lyraPlaceholderGUID in Go).
+	// Keep its placeholders out of the database allocator across connection changes.
+	private realmNext: Record<SpawnKind, number> = { creature: 2 ** 48, object: 2 ** 48 }
+	private get next() {
+		return ui.realm ? this.realmNext : this.databaseNext
+	}
 	/** A read of the database's next creature guid is under way (for the spawn brush, which can't wait). */
 	private guidReading = false
 	/** The looks of the spawn brush's templates (#171), by display and equipment; null while one is read. */
@@ -337,7 +343,7 @@ export class SpawnActions {
 	async editSpawn(key: string, vals: SpawnFields, label: string) {
 		const d = this.host.doc
 		const s = d.spawnLayer.get(key)
-		if (!s) return
+		if (!s || !d.spawnLayer.canEdit()) return
 		let full: SpawnFields
 		try {
 			// A guest's session map dresses it from the map's own rows (#1087): the guest may have no server.
@@ -455,7 +461,9 @@ export class SpawnActions {
 	private async place(name: string, make: () => Promise<vmangos.WorldSpawn>) {
 		const d = this.host.doc
 		try {
+			if (!d.spawnLayer.canEdit()) return
 			const s = await make()
+			if (!d.spawnLayer.canEdit()) return
 			d.history.push(spawnAdd(d.spawnLayer, s, `Add ${name}`))
 			if (d === this.host.doc) selectSpawn(s)
 		} catch (err) {
