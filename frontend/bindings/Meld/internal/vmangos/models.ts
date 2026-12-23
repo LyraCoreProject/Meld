@@ -2476,6 +2476,8 @@ export interface Result {
      * Live says the edits went into a running LyraCore realm, which shows them at once.
      */
     "live": boolean;
+    "patrolError"?: string;
+    "patrolGuids"?: number[] | null;
 }
 
 /**

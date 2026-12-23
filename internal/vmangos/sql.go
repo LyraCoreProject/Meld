@@ -114,7 +114,9 @@ type Result struct {
 	// Changes window (#959). The pools' own rows, written after the spawns, are in SQL only.
 	Spawns []SpawnChange `json:"spawns"`
 	// Live says the edits went into a running LyraCore realm, which shows them at once.
-	Live bool `json:"live"`
+	Live        bool   `json:"live"`
+	PatrolError string `json:"patrolError,omitempty"`
+	PatrolGUIDs []int  `json:"patrolGuids,omitempty"`
 }
 
 // Rows elsewhere that name a spawn by its guid, removed with it.
