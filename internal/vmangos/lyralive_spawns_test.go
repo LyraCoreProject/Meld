@@ -41,7 +41,7 @@ func (e *liveEditor) save(t *testing.T, edit SpawnEdit) {
 	t.Helper()
 	res, err := ApplyLyraSpawnEdits(e.realm, e.data, "Azeroth", 32, 32, 1, []SpawnEdit{edit})
 	liveCheck(t, err)
-	if !res.Live || len(res.Skipped) != 0 {
+	if !res.Live || res.Added+res.Changed+res.Deleted != 1 {
 		t.Fatalf("save: %+v", res)
 	}
 }
