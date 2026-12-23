@@ -169,7 +169,7 @@ func newLyraPatrols(realm *lyracore.Realm, creates []Spawn, entries, before map[
 	wanted := map[spot]int{}
 	for _, s := range creates {
 		if entries[uint64(s.Entry)] {
-			wanted[spot{uint32(s.Entry), lyraCreature(s)}]++
+			wanted[spot{uint32(s.Entry), lyraCreature(s, true)}]++
 		}
 	}
 	for key, n := range wanted {
@@ -184,7 +184,7 @@ func newLyraPatrols(realm *lyracore.Realm, creates []Spawn, entries, before map[
 		if !entries[uint64(s.Entry)] {
 			continue
 		}
-		k := spot{uint32(s.Entry), lyraCreature(s)}
+		k := spot{uint32(s.Entry), lyraCreature(s, true)}
 		ids := found[k]
 		creates[i].GUID = ids[0]
 		found[k] = ids[1:]
@@ -276,7 +276,14 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 		if s.RespawnMin < 0 || s.RespawnMin > math.MaxUint32 {
 			return nil, Result{}, fmt.Errorf("%s: invalid respawn delay %d", name, s.RespawnMin)
 		}
-		place := lyraCreature(s)
+		place := lyraCreature(s, create)
+		if create && s.MovementType == 3 {
+			movement := "idle"
+			if place.MovementType == 2 {
+				movement = "waypoint"
+			}
+			res.Skipped = append(res.Skipped, name+": new creatures cannot use cyclic movement (using "+movement+" movement instead)")
+		}
 		// Changing the minimum clears a stored maximum even with rest: null.
 		// Preserve both ends of an imported range. Zero is valid on existing rows.
 		if !create && e.Original != nil && e.Original.RespawnMax != 0 {
@@ -323,8 +330,16 @@ func lyraPatrol(guid int, path []PathPoint) lyraEdit {
 	return lyraEdit{"setCreatureWaypoints": map[string]any{"guid": lyracore.CreatureGUID(guid), "points": points}}
 }
 
-func lyraCreature(s Spawn) lyraPlacement {
+// Use the same placement for the write and for matching its new guid to a patrol.
+// The Realm accepts cyclic movement only on an update to an already cyclic row.
+func lyraCreature(s Spawn, create bool) lyraPlacement {
 	move := s.MovementType
+	if create && move == 3 {
+		move = 0
+		if len(s.Path) > 0 {
+			move = 2
+		}
+	}
 	if move < 0 || move > 3 {
 		move = 0
 	}

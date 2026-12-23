@@ -21,10 +21,12 @@ function pendingPatrols(write: vmangos.SpawnEdit[], rows: vmangos.WorldSpawn[], 
 		const f = Math.fround
 		const server = toServer(f(spawn.x), f(spawn.z), x, y)
 		const expected = fromServer(f(server.x), f(server.y), x, y)
+		// A copied cyclic creature with a path is created with waypoint movement.
+		const movement = spawn.movementType === 3 ? 2 : spawn.movementType
 		const candidates = rows.filter((s) => {
 			if (s.kind === 'object' || s.entry !== spawn.entry) return false
 			if (guid) return s.guid === guid
-			return !known.has(s.guid) && s.movementType === spawn.movementType && f(s.x) === f(expected.x) && f(s.z) === f(expected.z) && f(s.y) === f(spawn.y) && f(s.orientation) === f(spawn.orientation)
+			return !known.has(s.guid) && s.movementType === movement && f(s.x) === f(expected.x) && f(s.z) === f(expected.z) && f(s.y) === f(spawn.y) && f(s.orientation) === f(spawn.orientation)
 		})
 		// With no response, the create itself may never have happened. Name
 		// unconfirmed edits below, without guessing a guid or replaying a create.
