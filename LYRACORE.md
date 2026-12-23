@@ -31,19 +31,24 @@ Clearing the Realm makes the saved folder available again.
 - `vmangos.ReadLyraSpawns` (`LoadSpawns` with a realm set) reads `game_creature_spawn` and
   `game_gameobject` rows of instance 0 in the region's bounds, their templates
   (`game_creature_template`, `game_gameobject_template`) and the creatures' patrols
-  (`game_creature_waypoint`, in id order; a creature with points shows as movement type 2). The map ID
-  comes from the client's Map.dbc (`clientMapID`). LyraCore has no equipment, addon pose, events, pools
-  or formations, so those stay empty.
-- Save Spawns (`ApplySpawnEdits`, `vmangos.ApplyLyraSpawnEdits`) sends the region's edits as one call
-  of the Module's `operator_apply_spawn_edits` (LyraCore's `docs/operator-content-api.md`), one
-  transaction, and the realm shows them at once (`Result.live`, so no restart note). A creature given
-  another entry is deleted and created again, since its guid holds the entry. The realm gives new
-  spawns their guids, so `NextCreatureGUID`/`NextObjectGUID` return a placeholder and the region reads
-  its spawns again after a save that added any; a new creature's patrol is left for the next save. A
-  change LyraCore has no field for (scale, look, wander distance, formation, pool) is reported as not
-  written. A save over the call's limits (256 edits, 4,096 waypoints) is refused, not split. An update
-  of a game object keeps the realm's `state`. The creature and object lists for placing come from the
-  realm's templates (`ListLyraCreatureTemplates`, `ListLyraObjectTemplates`, `SearchLyraCreatures`).
+  (`game_creature_waypoint`, in id order). A path keeps each point's wait, facing, wander distance,
+  script and source point. Loading it leaves the stored movement type alone, including cyclic (3).
+  The map ID comes from the client's Map.dbc (`clientMapID`).
+- Save Spawns (`ApplySpawnEdits`, `vmangos.ApplyLyraSpawnEdits`) sends the region's edits to
+  `operator_apply_spawn_edits`. Updates send `rest: null` to keep the creature's rest values.
+  A refused batch leaves the edits pending. The realm shows committed edits at once.
+  A game object update passes back the realm's `state`. Changes Meld cannot send, such as a
+  creature's wander distance or formation, appear under “Not written”.
+  A creature given another entry is deleted and created again because its guid holds the entry.
+  The save message lists what this drops, including event links, formation, addon values and the
+  respawn range. The editor reloads spawns after additions and replacements.
+- New and replacement creatures with patrols need a second call. Meld compares the realm's guids
+  before and after the first call and matches by entry and placement. If the patrol call fails,
+  Save Spawns retries the pending paths on the new guids. If a reload fails, the next save retries
+  that read first. Avoid concurrent creates at the same spot because the reducer returns no guid.
+  The save limits are 256 edits, 256 points per patrol and 4,096 points in total.
+  The creature and object lists for placing come from the realm's templates
+  (`ListLyraCreatureTemplates`, `ListLyraObjectTemplates`, `SearchLyraCreatures`).
 - With a realm set (`setRealmSaves` in `lib/state/saving.ts`, from `LyraCore()` at start and the
   LyraCore Realm dialog), the database editors' Save buttons (`templateEditor`, `rowList`) and Save
   Spawns go through `startRealmSaving`: the Saving bar reads "Updating the realm" over the editor's
@@ -366,7 +371,7 @@ Never point it at an existing Realm. Both phases refuse port 3000.
 `internal/vmangos/testdata/lyracore-requests.json` against the request structs. Append
 `-update` to regenerate the file on a POSIX host with Python 3. Each key names a reducer.
 A separate test file can register more examples in `init` with `lyraRequests[name] = []any{edits}`.
-Spell examples come from a synthetic compiler through the save and create paths. LyraCore
+Spell edits are not in it: LyraCore's importer writes them and Meld sends them on unchanged. LyraCore
 can decode the fixture against its Module without a client or a running Realm.
 
 `go test ./internal/vmangos -run 'TestLyraCreature' -count=1` checks full-row mapping,

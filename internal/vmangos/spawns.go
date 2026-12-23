@@ -132,6 +132,7 @@ type Waypoint struct {
 	WaitMs         int     `json:"waitMs"`
 	WanderDistance float32 `json:"wanderDistance"`
 	ScriptID       int     `json:"scriptId"`
+	SourcePoint    uint32  `json:"sourcePoint,omitempty"`
 }
 
 // runSQL runs a query against the world database and returns mariadb's batch output: one line

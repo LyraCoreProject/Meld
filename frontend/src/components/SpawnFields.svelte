@@ -172,6 +172,7 @@
 				>Moves
 				<select value={s.movementType} onchange={(e) => edit({ movementType: selectNum(e) }, 'Movement')}>
 					{#each MOVEMENT_TYPES as name, i (i)}<option value={i}>{name}</option>{/each}
+					{#if realm && s.movementType === 3}<option value={3}>Cyclic</option>{/if}
 				</select></label
 			>
 			<label
@@ -197,7 +198,8 @@
 		{#if points.length}
 			<p class="dim">
 				{points.length}
-				{points.length === 1 ? 'point' : 'points'}{s.pathFromTemplate ? ", the creature template's path (every spawn of it without its own walks it; an edit gives this spawn its own)" : ''}{s.movementType !== 2
+				{points.length === 1 ? 'point' : 'points'}{s.pathFromTemplate ? ", the creature template's path (every spawn of it without its own walks it; an edit gives this spawn its own)" : ''}{s.movementType !== 2 &&
+				!(realm && s.movementType === 3)
 					? '. It only walks the path when it moves by Waypoints.'
 					: '.'}
 			</p>
