@@ -259,9 +259,11 @@ func (a *App) ApplySpawnEdits(mapName string, x, y, size int, edits []vmangos.Sp
 		res, err := vmangos.ApplyLyraSpawnEdits(realm, dataDir, mapName, x, y, size, edits)
 		keepSpawnRecord(mapName, ".json", res.SQL)
 		// Distinguish an explicit refusal (including validation before the call)
-		// from a lost response. A rejected bridge promise could mean a commit.
+		// from a lost response. A rejected bridge promise could mean a commit, and so
+		// could a proxy's 502 or 504.
 		var response *stdb.HTTPError
-		if err != nil && (res.SQL == "" || errors.As(err, &response)) {
+		refused := errors.As(err, &response) && (response.StatusCode < 500 || response.StatusCode == stdb.ReducerFailedStatus)
+		if err != nil && (res.SQL == "" || refused) {
 			return vmangos.Result{Live: true, SpawnRefused: err.Error()}, nil
 		}
 		return res, err
