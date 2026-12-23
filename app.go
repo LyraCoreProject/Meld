@@ -106,7 +106,11 @@ func NewApp() *App {
 	// changes, so it is not saved.
 	if p := strings.TrimSpace(os.Getenv(envWowPath)); p != "" {
 		a.cfg.WowPath = p
+		if a.lyraSession != nil {
+			a.lyraSession.clientLocked = true
+		}
 	}
+	a.openRealmProject()
 	// The asset server previews an icon added while the game ran before the patch has it (#364).
 	a.wow.SetOverlay(a.clientOverlay)
 	// A patch write closes the client's archives for its rename only, and the asset server forgets
@@ -197,25 +201,50 @@ func (a *App) WowStatus() wow.Status {
 
 // BrowseWowFolder lets the user pick a WoW 1.x client folder. Returns "" if cancelled.
 func (a *App) BrowseWowFolder() (string, error) {
+	a.cfgMu.Lock()
+	client := a.cfg.WowPath
+	a.cfgMu.Unlock()
 	return a.openDirectory(dialogOptions{
 		Title:            "Select World of Warcraft 1.x client folder",
-		DefaultDirectory: a.cfg.WowPath,
+		DefaultDirectory: client,
 	})
 }
 
 // SetWowPath loads the client at path (or unloads with "") and remembers it.
 func (a *App) SetWowPath(path string) (wow.Status, error) {
-	err := a.wow.Open(path)
-	st := a.wow.Status()
-	if err != nil {
-		return st, err
-	}
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
+	s := a.lyraSession
+	realmProject := s != nil && s.projectFolder != ""
+	if realmProject && s.clientLocked {
+		if path == "" || !sameClientData(a.cfg.WowPath, path) {
+			return a.wow.Status(), errors.New("lyracore editor set this Realm's client. Use lyracore config set client-data PATH to change it")
+		}
+		err := a.wow.Open(a.cfg.WowPath)
+		return a.wow.Status(), err
+	}
+	if err := a.wow.Open(path); err != nil {
+		if realmProject {
+			_ = a.wow.Open(a.cfg.WowPath)
+		}
+		return a.wow.Status(), err
+	}
+	st := a.wow.Status()
+	if realmProject && s.project != nil {
+		p := *s.project
+		p.ClientPath = path
+		if err := config.WriteProjectFolder(p); err != nil {
+			_ = a.wow.Open(a.cfg.WowPath)
+			return a.wow.Status(), err
+		}
+		s.project = &p
+	}
 	a.cfg.WowPath = path
 	if err := config.Update(func(c *config.Config) error {
 		c.WowPath = path
-		projectClientChanged(c, path)
+		if !realmProject {
+			projectClientChanged(c, path)
+		}
 		a.cfg.Projects, a.cfg.ProjectPath = c.Projects, c.ProjectPath
 		return nil
 	}); err != nil {

@@ -15,6 +15,7 @@ import (
 const (
 	envLyraURL       = "MELD_LYRACORE_URL"
 	envLyraDatabase  = "MELD_LYRACORE_DATABASE"
+	envLyraProject   = "MELD_LYRACORE_PROJECT"
 	envLyraTokenFile = "MELD_LYRACORE_TOKEN_FILE"
 	envWowPath       = "MELD_WOW_PATH"
 )
@@ -22,6 +23,10 @@ const (
 // lyraSession is the realm the environment names; nil when it names none.
 type lyraSession struct {
 	url, database, tokenFile string
+	projectFolder            string
+	// The open project and client lock are used only with a Realm project folder.
+	project      *config.Project
+	clientLocked bool
 }
 
 func lyraSessionFromEnv() *lyraSession {
@@ -29,7 +34,10 @@ func lyraSessionFromEnv() *lyraSession {
 	if url == "" {
 		return nil
 	}
-	return &lyraSession{url: url, database: strings.TrimSpace(os.Getenv(envLyraDatabase)), tokenFile: strings.TrimSpace(os.Getenv(envLyraTokenFile))}
+	return &lyraSession{
+		url: url, database: strings.TrimSpace(os.Getenv(envLyraDatabase)),
+		tokenFile: strings.TrimSpace(os.Getenv(envLyraTokenFile)), projectFolder: strings.TrimSpace(os.Getenv(envLyraProject)),
+	}
 }
 
 // settings reads the token file each time, so a token `lyracore dev up` mints again is picked up.
