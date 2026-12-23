@@ -2,8 +2,10 @@ package vmangos
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,17 +18,19 @@ import (
 const (
 	lyraMaxEdits     = 256
 	lyraMaxWaypoints = 4096
+	lyraMaxPatrol    = 256
 )
 
 // lyraPlacement is the Module's CreatureSpawnPlacement.
 type lyraPlacement struct {
-	MapID        uint32  `json:"map_id"`
-	X            float32 `json:"x"`
-	Y            float32 `json:"y"`
-	Z            float32 `json:"z"`
-	Orientation  float32 `json:"orientation"`
-	MovementType uint8   `json:"movement_type"`
-	RespawnSecs  uint32  `json:"respawn_secs"`
+	MapID        uint32    `json:"map_id"`
+	X            float32   `json:"x"`
+	Y            float32   `json:"y"`
+	Z            float32   `json:"z"`
+	Orientation  float32   `json:"orientation"`
+	MovementType uint8     `json:"movement_type"`
+	RespawnSecs  uint32    `json:"respawn_secs"`
+	Rest         *struct{} `json:"rest"` // null keeps the spawn's rest values.
 }
 
 // lyraObjectFields is the Module's GameObjectSpawnFields.
@@ -46,17 +50,22 @@ type lyraObjectFields struct {
 
 // lyraPoint is the Module's WaypointPoint.
 type lyraPoint struct {
-	X float32 `json:"x"`
-	Y float32 `json:"y"`
-	Z float32 `json:"z"`
+	WaitMs      uint32  `json:"wait_ms"`
+	Orientation float32 `json:"orientation"`
+	WanderYD    float32 `json:"wander_yd"`
+	ScriptID    uint32  `json:"script_id"`
+	SourcePoint uint32  `json:"source_point"`
+	X           float32 `json:"x"`
+	Y           float32 `json:"y"`
+	Z           float32 `json:"z"`
 }
 
 // lyraEdit is one SpawnEdit of the Module: an object with the variant's name as its one key.
 type lyraEdit map[string]any
 
 // ApplyLyraSpawnEdits writes a region's spawn edits into a LyraCore realm through its
-// operator_apply_spawn_edits reducer, in one transaction: the realm shows them at once. The
-// returned Result's SQL is the reducer's argument, kept as the record of the call.
+// operator_apply_spawn_edits reducer. Only patrols that need a newly allocated guid
+// require a second transaction. A failure there must never replay the first one.
 func ApplyLyraSpawnEdits(realm *lyracore.Realm, dataDir, mapName string, x, y, size int, edits []SpawnEdit) (Result, error) {
 	if err := checkRegion(x, y, size); err != nil {
 		return Result{}, err
@@ -90,12 +99,127 @@ func ApplyLyraSpawnEdits(realm *lyracore.Realm, dataDir, mapName string, x, y, s
 	if err != nil || len(ops) == 0 {
 		return res, err
 	}
-	b, err := json.Marshal(ops)
-	if err != nil {
+	// The reducer returns no ids. Remember existing guids before the create so even
+	// another creature of the same entry in the same spot cannot inherit the patrol.
+	var creates []Spawn
+	entries := map[uint64]bool{}
+	for _, e := range list {
+		s := e.Spawn
+		if s.Kind != Creature || e.Deleted || s.Map > MaxGameMap || (!e.Created && s.GUID <= 0) || !createsLyraCreature(e) {
+			continue
+		}
+		creates = append(creates, s)
+		if len(s.Path) > 0 {
+			entries[uint64(s.Entry)] = true
+		}
+	}
+	before := map[uint64]bool{}
+	if err := lyraLookup(realm.DB, realm.Database, "game_creature_spawn", "entry", entries, func(r *stdb.Row) {
+		before[r.Uint("guid")] = true
+	}); err != nil {
+		return Result{}, err
+	}
+	if err := callLyraSpawns(realm, ops, &res); err != nil || len(entries) == 0 {
 		return res, err
 	}
-	res.SQL = string(b)
-	return res, realm.DB.Call(realm.Database, "operator_apply_spawn_edits", ops)
+
+	// Ids are allocated in reducer order. A deleted high id can be reused in the same call.
+	for _, op := range ops {
+		if guid, ok := op["deleteCreature"].(uint64); ok {
+			delete(before, guid)
+		}
+	}
+	sort.SliceStable(creates, func(i, j int) bool { return creates[i].GUID < creates[j].GUID })
+	patrols, err := newLyraPatrols(realm, creates, entries, before)
+	if err != nil {
+		res.PatrolError = err.Error()
+	} else if err := callLyraSpawns(realm, patrols, &res); err != nil {
+		res.PatrolError = err.Error()
+		for _, s := range creates {
+			if len(s.Path) > 0 {
+				res.PatrolGUIDs = append(res.PatrolGUIDs, s.GUID)
+			}
+		}
+	}
+	return res, nil
+}
+
+// Match the new rows by entry and placement. For coincident creates the Module
+// allocates consecutive spawn ids in call order. Never guess on a concurrent create.
+func newLyraPatrols(realm *lyracore.Realm, creates []Spawn, entries, before map[uint64]bool) ([]lyraEdit, error) {
+	type spot struct {
+		entry     uint32
+		placement lyraPlacement
+	}
+	found := map[spot][]int{}
+	err := lyraLookup(realm.DB, realm.Database, "game_creature_spawn", "entry", entries, func(r *stdb.Row) {
+		guid := r.Uint("guid")
+		if before[guid] || r.Uint("instance_id") != 0 || r.Uint("source_guid") != 0 {
+			return
+		}
+		key := spot{uint32(r.Uint("entry")), lyraPlacement{
+			MapID: uint32(r.Uint("map_id")), X: float32(r.Float("x")), Y: float32(r.Float("y")), Z: float32(r.Float("z")),
+			Orientation: float32(r.Float("orientation")), MovementType: uint8(r.Uint("movement_type")), RespawnSecs: uint32(r.Uint("respawn_secs")),
+		}}
+		found[key] = append(found[key], lyracore.LowGUID(guid))
+	})
+	if err != nil {
+		return nil, err
+	}
+	wanted := map[spot]int{}
+	for _, s := range creates {
+		if entries[uint64(s.Entry)] {
+			wanted[spot{uint32(s.Entry), lyraCreature(s)}]++
+		}
+	}
+	for key, n := range wanted {
+		ids := found[key]
+		if len(ids) != n {
+			return nil, fmt.Errorf("could not identify the new guid for creature %d", key.entry)
+		}
+		sort.Ints(ids)
+	}
+	var ops []lyraEdit
+	for i, s := range creates {
+		if !entries[uint64(s.Entry)] {
+			continue
+		}
+		k := spot{uint32(s.Entry), lyraCreature(s)}
+		ids := found[k]
+		creates[i].GUID = ids[0]
+		found[k] = ids[1:]
+		if len(s.Path) > 0 {
+			ops = append(ops, lyraPatrol(ids[0], s.Path))
+		}
+	}
+	return ops, nil
+}
+
+func callLyraSpawns(realm *lyracore.Realm, ops []lyraEdit, res *Result) error {
+	b, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	if res.SQL == "" {
+		res.SQL = string(b)
+	} else {
+		res.SQL = "[" + res.SQL + "," + string(b) + "]"
+	}
+	err = realm.DB.Call(realm.Database, "operator_apply_spawn_edits", ops)
+	var response *stdb.HTTPError
+	if errors.As(err, &response) {
+		switch response.StatusCode {
+		case stdb.ReducerFailedStatus:
+			return fmt.Errorf("realm refused the spawn batch: %s", response.Body)
+		case http.StatusBadRequest:
+			return fmt.Errorf("invalid spawn edits (HTTP 400). Check that Meld and the Realm use matching versions: %w", err)
+		}
+	}
+	return err
+}
+
+func createsLyraCreature(e Edit) bool {
+	return e.Created || e.Original != nil && e.Original.Entry != e.Spawn.Entry
 }
 
 // lyraEdits turns spawn edits, in the server's coordinates, into the Module's SpawnEdits. states
@@ -141,12 +265,16 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			continue
 		}
 		// A creature guid holds its entry, so another creature in its place is a new spawn.
-		recreate := !e.Created && e.Original != nil && e.Original.Entry != s.Entry
-		create := e.Created || recreate
-		if recreate {
+		create := createsLyraCreature(e)
+		if create && !e.Created {
+			res.Skipped = append(res.Skipped, name+": changing the creature drops event links, formation, addon values and the respawn range")
 			ops = append(ops, lyraEdit{"deleteCreature": lyracore.CreatureGUID(s.GUID)})
 		}
 		place := lyraCreature(s)
+		// Changing the minimum also clears the realm's respawn range. Zero is valid on existing rows.
+		if !create && s.RespawnMin == 0 {
+			place.RespawnSecs = 0
+		}
 		if create {
 			ops = append(ops, lyraEdit{"createCreature": map[string]any{"entry": uint32(s.Entry), "placement": place}})
 		} else {
@@ -164,17 +292,13 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 		if samePath(s.Path, was) {
 			continue
 		}
-		// The reducers return no guid, so a new spawn's patrol waits for the next save.
-		if create {
-			res.Skipped = append(res.Skipped, name+": its patrol; save again once the realm has given it a guid")
-			continue
+		if len(s.Path) > lyraMaxPatrol {
+			return nil, Result{}, fmt.Errorf("%s: a patrol holds at most %d waypoints", name, lyraMaxPatrol)
 		}
-		points := make([]lyraPoint, len(s.Path))
-		for i, p := range s.Path {
-			points[i] = lyraPoint{X: float32(p.X), Y: float32(p.Y), Z: float32(p.Z)}
+		waypoints += len(s.Path)
+		if !create {
+			ops = append(ops, lyraPatrol(s.GUID, s.Path))
 		}
-		waypoints += len(points)
-		ops = append(ops, lyraEdit{"setCreatureWaypoints": map[string]any{"guid": lyracore.CreatureGUID(s.GUID), "points": points}})
 	}
 	if len(ops) > lyraMaxEdits || waypoints > lyraMaxWaypoints {
 		return nil, Result{}, fmt.Errorf("%d edits with %d waypoints is over the realm's %d edits and %d waypoints a save; save fewer spawns at a time",
@@ -183,10 +307,19 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 	return ops, res, nil
 }
 
+func lyraPatrol(guid int, path []PathPoint) lyraEdit {
+	points := make([]lyraPoint, len(path))
+	for i, p := range path {
+		points[i] = lyraPoint{WaitMs: uint32(p.WaitMs), Orientation: float32(p.O), WanderYD: float32(p.WanderDistance),
+			ScriptID: uint32(p.ScriptID), SourcePoint: p.SourcePoint, X: float32(p.X), Y: float32(p.Y), Z: float32(p.Z)}
+	}
+	return lyraEdit{"setCreatureWaypoints": map[string]any{"guid": lyracore.CreatureGUID(guid), "points": points}}
+}
+
 func lyraCreature(s Spawn) lyraPlacement {
 	lo, _ := respawn(s)
 	move := s.MovementType
-	if move < 0 || move > 2 {
+	if move < 0 || move > 3 {
 		move = 0
 	}
 	return lyraPlacement{MapID: uint32(s.Map), X: float32(s.X), Y: float32(s.Y), Z: float32(s.Z), Orientation: float32(s.O),
@@ -199,14 +332,14 @@ func lyraObject(s Spawn, state uint8) lyraObjectFields {
 		Orientation: float32(s.O), State: state, Rotation0: float32(q[0]), Rotation1: float32(q[1]), Rotation2: float32(q[2]), Rotation3: float32(q[3])}
 }
 
-// lyraUnsupported names the changes a LyraCore spawn has no field for, which the save leaves out.
+// lyraUnsupported names spawn changes Meld cannot write to a LyraCore realm.
 func lyraUnsupported(s Spawn, orig *Spawn) []string {
 	if orig == nil {
 		return nil
 	}
 	var out []string
 	note := func(what string) {
-		out = append(out, fmt.Sprintf("%s: its %s; a LyraCore spawn has none", label(s), what))
+		out = append(out, fmt.Sprintf("%s: Meld cannot save its %s on a LyraCore realm", label(s), what))
 	}
 	if s.Entry == orig.Entry && math.Abs(s.Scale-orig.Scale) > 1e-3 {
 		note("scale")
