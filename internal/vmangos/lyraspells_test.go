@@ -16,6 +16,11 @@ import (
 	"Meld/internal/stdb"
 )
 
+type lyraSpellSourceField struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 func TestLyraSpellFullSaveAndReadback(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the compiler process fixture uses a POSIX executable script")
@@ -23,7 +28,8 @@ func TestLyraSpellFullSaveAndReadback(t *testing.T) {
 	data := t.TempDir()
 	record := make([]uint32, 173)
 	record[0] = 133
-	files := []mpq.File{{Name: SpellPath, Data: dbcBytes(173, [][]uint32{record}, "\x00")},
+	vis, kits := visualTables()
+	files := []mpq.File{{Name: SpellVisualPath, Data: vis}, {Name: SpellVisualKitPath, Data: kits}, {Name: SpellPath, Data: dbcBytes(173, [][]uint32{record}, "\x00")},
 		{Name: SpellIconPath, Data: dbcBytes(2, [][]uint32{{1, 1}}, "\x00Interface\\Icons\\Old\x00")}}
 	for _, name := range []string{"SpellCastTimes.dbc", "SpellRange.dbc", "SpellDuration.dbc", "SpellRadius.dbc"} {
 		files = append(files, mpq.File{Name: `DBFilesClient\` + name, Data: []byte("fixture")})
@@ -35,9 +41,13 @@ func TestLyraSpellFullSaveAndReadback(t *testing.T) {
 	script := `#!/usr/bin/env python3
 import json, pathlib, sys
 assert sys.argv[1:4] == ['--compile-spell-edits', '-', '--dbc']
-assert len(list(pathlib.Path(sys.argv[4]).glob('*.dbc'))) == 4
+dbc = pathlib.Path(sys.argv[4])
+assert {p.stem for p in dbc.glob('*.dbc')} == {'SpellCastTimes', 'SpellRange', 'SpellDuration', 'SpellRadius', 'SpellVisual'}
 request = json.load(sys.stdin)[0]
 source = request['source']
+if not request['create']:
+    assert source['spellVisual1'] == '11'
+    assert int.from_bytes((dbc / 'SpellVisual.dbc').read_bytes()[4:8], 'little') == 2
 assert source['customFlags'] == '1024'
 assert source['effectBonusCoefficient1'] == '0.5'
 print(json.dumps([{'create': request['create'], 'spell': {'spell_id': int(source['entry']), 'name':source['name']}, 'source':[{'name':k,'value':v} for k,v in source.items()], 'trainers':request['trainers']}]))
@@ -46,7 +56,7 @@ print(json.dumps([{'create': request['create'], 'spell': {'spell_id': int(source
 		t.Fatal(err)
 	}
 	t.Setenv("MELD_LYRACORE_SPELL_COMPILER", compiler)
-	source := []lyraSpellSourceField{{"entry", "133"}, {"build", "5875"}, {"name", "Fireball"}, {"customFlags", "1024"}, {"effectBonusCoefficient1", "0.5"}, {"spellFamilyFlags", "0"}, {"spellIconId", "1"}}
+	source := []lyraSpellSourceField{{"entry", "133"}, {"build", "5875"}, {"name", "Fireball"}, {"customFlags", "1024"}, {"effectBonusCoefficient1", "0.5"}, {"spellFamilyFlags", "0"}, {"spellIconId", "1"}, {"spellVisual1", "10"}}
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -68,7 +78,11 @@ print(json.dumps([{'create': request['create'], 'spell': {'spell_id': int(source
 		}
 		switch {
 		case strings.Contains(string(b), "game_operator_spell_source"):
-			fields, _ := json.Marshal(source)
+			pairs := make([][2]string, len(source))
+			for i, field := range source {
+				pairs[i] = [2]string{field.Name, field.Value}
+			}
+			fields, _ := json.Marshal(pairs)
 			writeLyraTable(t, w, stdb.Table{Columns: []string{"fields"}, Rows: [][]json.RawMessage{{fields}}})
 		case strings.Contains(string(b), "game_trainer_spell"):
 			writeLyraTable(t, w, stdb.Table{Columns: []string{"id"}})
@@ -78,14 +92,19 @@ print(json.dumps([{'create': request['create'], 'spell': {'spell_id': int(source
 	}))
 	defer server.Close()
 	realm := &lyracore.Realm{DB: &stdb.Client{URL: server.URL}, Database: "test"}
-	saved, err := SaveLyraSpell(realm, data, 133, 5875, map[string]string{"name": "Edited bolt", "spellFamilyFlags": "18446744073709551615"}, "NewIcon", nil)
+	design, err := ReadSpellVisual(data, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || saved.IconAdded != "NewIcon" || len(saved.Files) != 2 {
+	design.Area = 9
+	saved, err := SaveLyraSpell(realm, data, 133, 5875, map[string]string{"name": "Edited bolt", "spellFamilyFlags": "18446744073709551615"}, "NewIcon", &design)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || saved.IconAdded != "NewIcon" || len(saved.Files) != 3 {
 		t.Fatalf("save %+v, calls %d", saved, calls)
 	}
-	client, err := parseDBC(saved.Files[1].Data)
+	client, err := parseDBC(saved.Files[2].Data)
 	if err != nil {
 		t.Fatal(err)
 	}
