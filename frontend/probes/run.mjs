@@ -687,7 +687,11 @@ async function main() {
 		let bodyStart = Infinity
 		try {
 			await send('Page.navigate', { url: PAGE })
-			if (!pageOnly) await evaluate(`(async () => { for (let i = 0; i < 600; i++) { if (window.__engine && window.__loadScene) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error('the page never set up __engine') })()`, 90_000)
+			if (!pageOnly)
+				await evaluate(
+					`(async () => { for (let i = 0; i < 600; i++) { if (window.__engine && window.__loadScene) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error('the page never set up __engine') })()`,
+					90_000,
+				)
 			const body = readFileSync(file, 'utf8')
 			const limit = Math.max(TIMEOUT, (parseHeader(body).timeout ?? 0) * 1000)
 			if (profiling) {
@@ -836,7 +840,8 @@ async function main() {
 			mkdirSync(shotDir, { recursive: true })
 			// lib.js stops the app's loop, so the canvas holds the probe's last stepped frame: draw one more
 			// (and wait for the GPU) so the capture shows the state the probe ended in (#274).
-			if (!pageOnly) await evaluate(`(async () => {
+			if (!pageOnly)
+				await evaluate(`(async () => {
 				const e = window.__engine
 				if (!e) return
 				e.debug.frame()
