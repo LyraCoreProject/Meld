@@ -91,6 +91,56 @@ func readLyraSpellRows(realm *lyracore.Realm, entry int) ([]lyraCreatureSpell, *
 	return spells, cast, err
 }
 
+// Empty slots tell the reducer to link an existing list without replacing its shared rows.
+type lyraCreatureSpellLink struct {
+	CreatureEntry uint32      `json:"creature_entry"`
+	ListID        uint32      `json:"list_id"`
+	Slots         [0]struct{} `json:"slots"`
+}
+
+func readLyraSpellLink(realm *lyracore.Realm, entry int) (uint32, error) {
+	t, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT list_id FROM game_creature_spell_list WHERE creature_entry = %d", entry))
+	if err != nil {
+		return 0, err
+	}
+	var id uint32
+	err = t.Each(func(r *stdb.Row) error {
+		id = uint32(r.Uint("list_id"))
+		return nil
+	})
+	return id, err
+}
+
+func readLyraImportedSpells(realm *lyracore.Realm, entry int, out CreatureSpells) (CreatureSpells, error) {
+	id, err := readLyraSpellLink(realm, entry)
+	if err != nil || id == 0 {
+		return out, err
+	}
+	t, err := realm.DB.Query(realm.Database, fmt.Sprintf("SELECT slot, spell_id FROM game_creature_spell_list_slot WHERE list_id = %d", id))
+	if err != nil {
+		return CreatureSpells{}, err
+	}
+	var slots [creatureSpellSlots]CreatureSpell
+	if err := t.Each(func(r *stdb.Row) error {
+		slot := r.Uint("slot")
+		if slot < 1 || slot > creatureSpellSlots {
+			return fmt.Errorf("spell list %d has invalid slot %d", id, slot)
+		}
+		slots[slot-1].Spell = int(r.Uint("spell_id"))
+		return nil
+	}); err != nil {
+		return CreatureSpells{}, err
+	}
+	out.ListID = int(id)
+	out.Unavailable = "This imported spell list is read-only because Meld cannot edit its targeting and timing rules."
+	for _, s := range slots {
+		if s.Spell != 0 {
+			out.Spells = append(out.Spells, s)
+		}
+	}
+	return out, nil
+}
+
 func ReadLyraCreatureSpells(realm *lyracore.Realm, entry int) (CreatureSpells, error) {
 	f, err := readLyraCreature(realm, entry)
 	if err != nil {
@@ -101,18 +151,21 @@ func ReadLyraCreatureSpells(realm *lyracore.Realm, entry int) (CreatureSpells, e
 		return CreatureSpells{}, err
 	}
 	out := CreatureSpells{Name: f.Name, Shared: 1, Spells: []CreatureSpell{}}
+	// Both flat casts and priority rows take precedence over a linked list.
+	if len(rows) == 0 && cast == nil {
+		return readLyraImportedSpells(realm, entry, out)
+	}
+	out.Flat = true
+	out.ListID = entry
 	for _, s := range rows {
 		out.Spells = append(out.Spells, CreatureSpell{Spell: int(s.SpellID)})
 	}
 	if len(rows) == 0 && cast != nil {
 		out.Spells = append(out.Spells, CreatureSpell{Spell: int(cast.Some)})
 	}
-	if len(out.Spells) > 0 {
-		out.ListID = entry
-	}
 	edits, _, err := lyraSpellEdits(entry, out.Spells)
 	if err != nil || !reflect.DeepEqual(edits[0].Spells.Spells, rows) || !reflect.DeepEqual(edits[1].Cast.SpellID, cast) {
-		out.Unavailable = "This realm spell list has priorities, conditions or a fallback cast that Meld cannot represent. It is read-only."
+		out.Unavailable = "This realm spell list has priorities, conditions or a fallback cast that Meld cannot represent. You can clear the entire list."
 	}
 	return out, nil
 }
@@ -122,7 +175,7 @@ func SaveLyraCreatureSpells(realm *lyracore.Realm, entry int, spells []CreatureS
 	if err != nil {
 		return Result{}, err
 	}
-	if current.Unavailable != "" {
+	if current.Unavailable != "" && !(current.Flat && len(spells) == 0) {
 		return Result{}, refuse("", "%s", current.Unavailable)
 	}
 	edits, skipped, err := lyraSpellEdits(entry, spells)

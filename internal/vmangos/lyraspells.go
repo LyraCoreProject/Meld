@@ -26,11 +26,6 @@ const (
 	lyraSpellCeil  = 65535
 )
 
-type lyraSpellSourceField struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
-}
-
 type lyraSpellRequest struct {
 	Create   bool                         `json:"create"`
 	Source   map[string]string            `json:"source"`
@@ -111,12 +106,20 @@ func ReadLyraSpell(realm *lyracore.Realm, dataDir string, entry int) (SpellRecor
 		if column < 0 || column >= len(table.Rows[0]) {
 			return SpellRecord{}, errors.New("the Realm returned no spell source fields")
 		}
-		var fields []lyraSpellSourceField
+		// SQL serializes nested products positionally, unlike the compiler's
+		// named source fields in reducer requests.
+		var fields [][]string
 		if err := json.Unmarshal(table.Rows[0][column], &fields); err != nil {
 			return SpellRecord{}, err
 		}
 		for _, field := range fields {
-			source[field.Name] = field.Value
+			if len(field) != 2 || field[0] == "" {
+				return SpellRecord{}, errors.New("invalid name/value pair in the Realm's spell source")
+			}
+			if _, duplicate := source[field[0]]; duplicate {
+				return SpellRecord{}, fmt.Errorf("duplicate field %q in the Realm's spell source", field[0])
+			}
+			source[field[0]] = field[1]
 		}
 	} else {
 		source, err = worldSpellSource(entry)
@@ -156,7 +159,7 @@ func lyraSpellTrainers(realm *lyracore.Realm, entry int) ([]map[string]json.RawM
 	return rows, nil
 }
 
-func compileLyraSpell(dataDir string, request lyraSpellRequest) (json.RawMessage, error) {
+func compileLyraSpell(dataDir string, request lyraSpellRequest, planned []mpq.File) (json.RawMessage, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return nil, err
@@ -175,10 +178,17 @@ func compileLyraSpell(dataDir string, request lyraSpellRequest) (json.RawMessage
 		return nil, err
 	}
 	defer set.Close()
-	for _, name := range []string{"SpellCastTimes.dbc", "SpellRange.dbc", "SpellDuration.dbc", "SpellRadius.dbc"} {
+	for _, name := range []string{"SpellCastTimes.dbc", "SpellRange.dbc", "SpellDuration.dbc", "SpellRadius.dbc", "SpellVisual.dbc"} {
 		b, err := readOverlay(set, dataDir, `DBFilesClient\`+name)
 		if err != nil {
 			return nil, err
+		}
+		// A newly designed visual is still in the save plan until the Realm commits.
+		for _, file := range planned {
+			if file.Name == `DBFilesClient\`+name {
+				b = file.Data
+				break
+			}
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			return nil, err
@@ -226,7 +236,7 @@ func SaveLyraSpell(realm *lyracore.Realm, dataDir string, entry, build int, valu
 	if err != nil {
 		return SpellSave{}, err
 	}
-	edits, err := compileLyraSpell(dataDir, lyraSpellRequest{Source: plan.Values, Trainers: trainers})
+	edits, err := compileLyraSpell(dataDir, lyraSpellRequest{Source: plan.Values, Trainers: trainers}, plan.Files)
 	if err != nil {
 		return SpellSave{}, err
 	}
@@ -306,7 +316,7 @@ func CreateLyraSpell(realm *lyracore.Realm, dataDir string, base int, starter, n
 	if err != nil {
 		return SpellCreate{}, err
 	}
-	edits, err := compileLyraSpell(dataDir, lyraSpellRequest{Create: true, Source: source, Trainers: []map[string]json.RawMessage{}})
+	edits, err := compileLyraSpell(dataDir, lyraSpellRequest{Create: true, Source: source, Trainers: []map[string]json.RawMessage{}}, nil)
 	if err != nil {
 		return SpellCreate{}, err
 	}
