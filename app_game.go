@@ -10,6 +10,7 @@ import (
 
 	"Meld/internal/config"
 	"Meld/internal/game"
+	"Meld/internal/stdb"
 	"Meld/internal/vmangos"
 )
 
@@ -228,9 +229,58 @@ func (a *App) SetBenillaPath(path string) error {
 	})
 }
 
+// Only a launch needs the Realm list. Patch polling and cache maintenance
+// also use gameSession and must work even when the Realm is offline.
+func (a *App) launchSession() (game.Session, error) {
+	s, err := a.gameSession()
+	if err != nil || s.Benilla == "" || s.Login.Account == "" || s.Login.Password == "" {
+		return s, err
+	}
+	realm, err := a.lyraRealm()
+	if err != nil || realm == nil {
+		return s, err
+	}
+	// Benilla takes the world address from the login response. WOW_HOST
+	// is the login endpoint, which game_realm.address does not describe.
+	rows, err := realm.DB.Query(realm.Database, "SELECT id, name FROM game_realm")
+	if err != nil {
+		return s, fmt.Errorf("reading the Realm list for Benilla: %w", err)
+	}
+	names := make(map[uint64]string)
+	if err := rows.Each(func(r *stdb.Row) error {
+		names[r.Uint("id")] = r.String("name")
+		return nil
+	}); err != nil {
+		return s, err
+	}
+	if len(names) == 1 {
+		for _, name := range names {
+			s.Realm = name
+		}
+	} else if len(names) > 1 {
+		// The Module's realm list defaults to id 1 without a settings row.
+		local := uint64(1)
+		settings, err := realm.DB.Query(realm.Database, "SELECT local_realm FROM game_realm_list_settings WHERE id = 0")
+		if err != nil {
+			return s, fmt.Errorf("reading the local Realm for Benilla: %w", err)
+		}
+		if err := settings.Each(func(r *stdb.Row) error {
+			local = r.Uint("local_realm")
+			return nil
+		}); err != nil {
+			return s, err
+		}
+		s.Realm = names[local]
+	}
+	if s.Realm == "" {
+		return s, errors.New("no local Realm name is available for Benilla")
+	}
+	return s, nil
+}
+
 // LaunchGame opens the chosen game client now (Wow.exe or Benilla), logged in when a login is saved.
 func (a *App) LaunchGame() error {
-	sess, err := a.gameSession()
+	sess, err := a.launchSession()
 	if err != nil {
 		return err
 	}
@@ -243,7 +293,7 @@ func (a *App) LaunchGame() error {
 // there in the server's database first. It returns the character placed, or "" when there is no
 // character or server to place it on, and the game is only launched.
 func (a *App) LaunchGameAt(spot vmangos.CharacterSpot) (string, error) {
-	sess, err := a.gameSession()
+	sess, err := a.launchSession()
 	if err != nil {
 		return "", err
 	}

@@ -6,10 +6,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -425,5 +427,52 @@ func TestRealmIgnoresServerSettings(t *testing.T) {
 		if a.VmangosPath() == "" {
 			t.Fatal("forgot saved folder")
 		}
+	}
+}
+
+type benillaLaunchRecorder struct {
+	vmangos.Runner
+	env []string
+}
+
+func (r *benillaLaunchRecorder) StartEnv(_, _ string, env []string, _ ...string) error {
+	r.env = env
+	return nil
+}
+
+func TestBenillaLaunchSelectsLocalRealm(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, _ := io.ReadAll(r.Body)
+		switch string(q) {
+		case "SELECT id, name FROM game_realm":
+			_, _ = io.WriteString(w, `[{"schema":{"elements":[{"name":{"some":"id"}},{"name":{"some":"name"}}]},"rows":[[1,"Other"],[3,"Selected"]]}]`)
+		case "SELECT local_realm FROM game_realm_list_settings WHERE id = 0":
+			_, _ = io.WriteString(w, `[{"schema":{"elements":[{"name":{"some":"local_realm"}}]},"rows":[[3]]}]`)
+		default:
+			t.Errorf("unexpected query %s", q)
+			http.Error(w, "unknown query", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	a := &App{}
+	a.cfg.LyraCore.URL = srv.URL
+	a.cfg.VmangosPath = t.TempDir()
+	a.cfg.WowPath = t.TempDir()
+	a.cfg.GameClient = "benilla"
+	a.cfg.BenillaPath = t.TempDir()
+	a.cfg.Login.Account = t.Name()
+	a.cfg.Login.Password = t.Name()
+	s, err := a.launchSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &benillaLaunchRecorder{}
+	s.Run = run
+	s.Log = nil
+	if err := s.StartGame(); err != nil {
+		t.Fatal(err)
+	}
+	if s.ServerRoot != "" || !slices.Contains(run.env, "WOW_REALM=Selected") {
+		t.Error("Benilla did not select the local Realm")
 	}
 }
