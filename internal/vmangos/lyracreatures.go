@@ -17,6 +17,7 @@ type lyraCreatureUpdate struct {
 	Fields lyraCreatureFields `json:"fields"`
 }
 type lyraCreatureEdit struct {
+	SpellLink  *lyraCreatureSpellLink `json:"setCreatureSpellList,omitempty"`
 	Death      *lyraLootList          `json:"setCreatureLoot,omitempty"`
 	Pickpocket *lyraLootList          `json:"setPickpocketLoot,omitempty"`
 	Skinning   *lyraLootList          `json:"setSkinningLoot,omitempty"`
@@ -151,6 +152,7 @@ func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, erro
 	var copiedDisplays []lyraCreatureDisplay
 	var copiedSpells []lyraCreatureSpell
 	var copiedCast *lyraSomeSpell
+	var copiedList uint32
 	if base != 0 {
 		var err error
 		fields, err = readLyraCreature(realm, base)
@@ -165,6 +167,10 @@ func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, erro
 			copiedDisplays = displays
 		}
 		copiedSpells, copiedCast, err = readLyraSpellRows(realm, base)
+		if err != nil {
+			return 0, err
+		}
+		copiedList, err = readLyraSpellLink(realm, base)
 		if err != nil {
 			return 0, err
 		}
@@ -189,6 +195,9 @@ func CreateLyraCreature(realm *lyracore.Realm, base int, name string) (int, erro
 	}
 	if base != 0 {
 		edits := []lyraCreatureEdit{{Spells: &lyraCreatureSpellList{CreatureEntry: entry, Spells: copiedSpells}}, {Cast: &lyraCreatureCast{CreatureEntry: entry, SpellID: copiedCast}}}
+		if copiedList != 0 {
+			edits = append(edits, lyraCreatureEdit{SpellLink: &lyraCreatureSpellLink{CreatureEntry: entry, ListID: copiedList}})
+		}
 		if len(copiedDisplays) > 0 {
 			edits = append(edits, lyraCreatureEdit{Displays: &lyraCreatureDisplays{Entry: entry, Displays: copiedDisplays}})
 		}

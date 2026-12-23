@@ -112,6 +112,7 @@ type creatureRealmTest struct {
 	displays []lyraCreatureDisplay
 	spells   []lyraCreatureSpell
 	cast     *lyraSomeSpell
+	listID   uint32
 	calls    [][]lyraCreatureEdit
 }
 
@@ -150,6 +151,15 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 						Entry uint32 `json:"entry"`
 						lyraCreatureDisplay
 					}{i + 1, 5200500, d})
+				}
+			case strings.Contains(query, "FROM game_creature_spell_list_slot"):
+				if !strings.HasSuffix(query, "WHERE list_id = 901") {
+					t.Errorf("wrong list: %s", query)
+				}
+				rows = append(rows, map[string]int{"slot": 7, "spell_id": 116}, map[string]int{"slot": 2, "spell_id": 17})
+			case strings.Contains(query, "FROM game_creature_spell_list"):
+				if state.listID != 0 {
+					rows = append(rows, map[string]uint32{"list_id": state.listID})
 				}
 			case strings.Contains(query, "FROM game_creature_spell"):
 				for i, s := range state.spells {
@@ -192,6 +202,8 @@ func newCreatureRealmTest(t *testing.T) (*lyracore.Realm, *creatureRealmTest) {
 				}
 			case e.Spells != nil:
 				state.spells = e.Spells.Spells
+			case e.SpellLink != nil:
+				state.listID = e.SpellLink.ListID
 			case e.Cast != nil:
 				state.cast = e.Cast.SpellID
 			default:
@@ -311,6 +323,46 @@ func TestLyraCreatureCopy(t *testing.T) {
 	}
 	if len(state.calls) != 2 || state.calls[0][0].Create == nil || state.calls[1][2].Displays == nil {
 		t.Fatal(state.calls)
+	}
+}
+
+func TestLyraCreatureImportedSpells(t *testing.T) {
+	realm, state := newCreatureRealmTest(t)
+	state.listID = 901
+	checkImported := func() {
+		t.Helper()
+		got, err := ReadLyraCreatureSpells(realm, 5200500)
+		if err != nil || got.ListID != 901 || got.Flat || got.Unavailable == "" || !reflect.DeepEqual(got.Spells, []CreatureSpell{{Spell: 17}, {Spell: 116}}) {
+			t.Fatalf("imported list: %+v %v", got, err)
+		}
+	}
+	checkImported()
+	for _, spells := range [][]CreatureSpell{nil, {{Spell: 133}}} {
+		if _, err := SaveLyraCreatureSpells(realm, 5200500, spells); Refused(err) == nil || len(state.calls) != 0 {
+			t.Fatalf("accepted replacement of an imported list: %v", err)
+		}
+	}
+	if _, err := CreateLyraCreature(realm, 42, "Copy"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(state.calls[1])
+	if !strings.Contains(string(b), `"setCreatureSpellList":{"creature_entry":5200500,"list_id":901,"slots":[]}`) {
+		t.Fatalf("copy did not link the imported list: %s", b)
+	}
+	for _, custom := range []bool{false, true} {
+		if custom {
+			state.spells = []lyraCreatureSpell{{133, 7, 1, 25}}
+		} else {
+			state.cast = &lyraSomeSpell{133}
+		}
+		got, err := ReadLyraCreatureSpells(realm, 5200500)
+		if err != nil || !got.Flat || (got.Unavailable != "") != custom || len(got.Spells) != 1 || got.Spells[0].Spell != 133 {
+			t.Fatalf("flat override: %+v %v", got, err)
+		}
+		if _, err := SaveLyraCreatureSpells(realm, 5200500, nil); err != nil {
+			t.Fatal(err)
+		}
+		checkImported()
 	}
 }
 
