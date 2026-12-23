@@ -253,6 +253,8 @@
 			ui.creatureEditor = { key: spawnKey(o), entry: o.entry }
 		})
 	}
+	const realmCopy =
+		'A realm copy keeps template looks, basic stats, money, spells and the skinning list. It omits death and pickpocket loot and the shop. Mana, movement speeds, leash range and the flag for calling guards use realm defaults.'
 	let copying = $state(false)
 	let copyName = $state('')
 	let creating = $state(false)
@@ -270,7 +272,12 @@
 			forgetDisplays()
 			copying = false
 			ui.creatureEditor = { key: null, entry }
-			setStatus(`Copied to creature ${entry}, ${name}. Edit it, save, then place it.`, 8000)
+			if (realm) {
+				ed.note = `Copied to creature ${entry}, ${name}. ${realmCopy}`
+				setStatus(ed.note, 10000)
+			} else {
+				setStatus(`Copied to creature ${entry}, ${name}. Edit it, save, then place it.`, 8000)
+			}
 		} catch (err) {
 			ed.error = String(err)
 		} finally {
@@ -363,7 +370,7 @@
 			{#if record}
 				<button onclick={exportCreature} title="Write this creature, with its shop and quests, to an SQL script">Export…</button>
 				<button disabled={!record || ed.saving} onclick={place} title="Place this creature in the region">Place in world</button>
-				<button disabled={!record || ed.saving || copying} onclick={startCopy} title="Make a new creature with this one's looks, stats, loot and AI">Copy this creature</button>
+				<button disabled={!record || ed.saving || copying} onclick={startCopy} title={realm ? realmCopy : "Make a new creature with this one's looks, stats, loot and AI"}>Copy this creature</button>
 				<button disabled={changeCount === 0 || ed.saving} onclick={() => ed.revert()}>Revert</button>
 				<button class="active" disabled={changeCount === 0 || ed.saving} onclick={save}>
 					{ed.saving ? 'Saving…' : changeCount ? `Save creature (${changeCount})` : 'Saved'}
@@ -372,6 +379,7 @@
 		{/snippet}
 		{#snippet bars()}
 			{#if copying}
+				{#if realm}<div class="bar warn">{realmCopy}</div>{/if}
 				<div class="bar warn">
 					<input type="text" maxlength="100" placeholder="Name of the copy" bind:value={copyName} onkeydown={(e) => e.key === 'Enter' && copyCreature()} />
 					<button class="active" disabled={!copyName.trim() || creating} onclick={copyCreature}>{creating ? 'Copying…' : 'Make copy'}</button>

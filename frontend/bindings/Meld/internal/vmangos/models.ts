@@ -1124,6 +1124,11 @@ export interface InventoryTemplate {
     "randomChoices": RandomChoice[] | null;
 }
 
+export interface ItemCreation {
+    "entry": number;
+    "omitted"?: string[] | null;
+}
+
 /**
  * ItemDeletePlan is what deleting an item removes and leaves dangling, for the confirmation.
  */

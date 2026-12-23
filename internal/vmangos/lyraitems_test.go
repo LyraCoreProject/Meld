@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -43,6 +44,15 @@ func itemTableForTest(t *testing.T, entry uint32, f lyraItemFields) stdb.Table {
 		t.Fatal(err)
 	}
 	fields["entry"], _ = json.Marshal(entry)
+	// These columns exist on ItemTemplate, outside the reducer's ItemFields.
+	for _, name := range []string{"damage_school", "lock_id", "money_min", "money_max", "required_spell", "required_honor_rank", "duration_secs", "extra_flags", "wrapped_gift"} {
+		fields[name] = json.RawMessage("0")
+	}
+	for i := 1; i <= 5; i++ {
+		for _, prefix := range []string{"spellcharges_", "spellppmrate_", "spellcategory_"} {
+			fields[prefix+strconv.Itoa(i)] = json.RawMessage("0")
+		}
+	}
 	var table stdb.Table
 	for k := range fields {
 		table.Columns = append(table.Columns, k)
@@ -145,6 +155,72 @@ func writeLyraTable(t *testing.T, w http.ResponseWriter, table stdb.Table) {
 	}
 }
 
+func TestLyraItemCopySettings(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		values  map[string]string
+		omitted []string
+	}{
+		{"plain", nil, nil},
+		{"money only", map[string]string{"money_max": "5"}, []string{"money"}},
+		{"settings", map[string]string{
+			"damage_school": "3", "spellppmrate_5": "0.25", "spellcategory_2": "1", "spellcategory_4": "2",
+			"lock_id": "5", "money_min": "10", "money_max": "20", "required_spell": "12", "required_honor_rank": "3",
+			"duration_secs": "15", "extra_flags": "1", "wrapped_gift": "8",
+		}, []string{"damage school", "spell proc rates", "spell cooldown categories", "lock", "money", "required spell", "required honor rank", "duration", "extra flags", "wrapped gift"}},
+		{"imported gift", map[string]string{"item_flags": "512"}, []string{"wrapped gift"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := itemTableForTest(t, 25, lyraTestItem())
+			for name, value := range tt.values {
+				source.Rows[0][source.Col(name)] = json.RawMessage(value)
+			}
+			var calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				switch {
+				case strings.Contains(string(b), "game_item_wrapper WHERE entry = 25"):
+					writeLyraTable(t, w, stdb.Table{Columns: []string{"gift_entry"}, Rows: [][]json.RawMessage{{json.RawMessage("8")}}})
+				case strings.Contains(string(b), "game_item_template WHERE entry = 25"):
+					writeLyraTable(t, w, source)
+				case strings.HasSuffix(r.URL.Path, "/call/operator_apply_item_edits"):
+					calls++
+				case strings.Contains(string(b), "entry >= 5200500"):
+					writeLyraTable(t, w, itemTableForTest(t, 5200500, lyraTestItem()))
+				default:
+					t.Errorf("unexpected request: %s", b)
+				}
+			}))
+			defer server.Close()
+			realm := &lyracore.Realm{DB: &stdb.Client{URL: server.URL}, Database: "test"}
+			result, err := CreateLyraItemWithReport(realm, 25, "Copy")
+			if err != nil || calls != 1 || result.Entry != 5200500 || !reflect.DeepEqual(result.Omitted, tt.omitted) {
+				t.Fatalf("copy: %+v, %d calls, %v", result, calls, err)
+			}
+		})
+	}
+}
+
+func TestLyraItemCopyRefusesChargesBeforeWriting(t *testing.T) {
+	for slot, value := range []string{"-1", "3", "-5", "1", "-2", "null"} {
+		source := itemTableForTest(t, 25, lyraTestItem())
+		name := "spellcharges_" + strconv.Itoa(slot%5+1)
+		source.Rows[0][source.Col(name)] = json.RawMessage(value)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/sql") {
+				t.Errorf("unexpected write for %s=%s", name, value)
+			}
+			writeLyraTable(t, w, source)
+		}))
+		realm := &lyracore.Realm{DB: &stdb.Client{URL: server.URL}, Database: "test"}
+		_, err := CreateLyraItem(realm, 25, "Copy")
+		server.Close()
+		if err == nil || (value != "null" && (Refused(err) == nil || !strings.Contains(err.Error(), "unlimited uses"))) {
+			t.Errorf("%s=%s: %v", name, value, err)
+		}
+	}
+}
+
 func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 	current := lyraTestItem()
 	current.StatCrit = 333
@@ -157,7 +233,13 @@ func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 				w.WriteHeader(500)
 				return
 			}
-			writeLyraTable(t, w, itemTableForTest(t, 5200500, current))
+			table := itemTableForTest(t, 5200500, current)
+			// A rename must remain a single UpdateItem. The Realm retains these
+			// values from the original row, even when a copy would be refused.
+			table.Rows[0][table.Col("spellcharges_5")] = json.RawMessage("-1")
+			table.Rows[0][table.Col("required_spell")] = json.RawMessage("33")
+			table.Rows[0][table.Col("wrapped_gift")] = json.RawMessage("8")
+			writeLyraTable(t, w, table)
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, "/call/operator_apply_item_edits") {
@@ -219,7 +301,7 @@ func TestLyraItemReducerBodiesAndFreshRead(t *testing.T) {
 	}
 	want := current
 	want.Name = "Renamed"
-	if calls[1][0].Update.Entry != 5200500 || calls[1][0].Update.Fields != want {
+	if len(calls[1]) != 1 || calls[1][0].Update.Entry != 5200500 || calls[1][0].Update.Fields != want {
 		t.Errorf("update lost fresh fields: %+v", calls[1])
 	}
 	if !reflect.DeepEqual(calls[2][0].Vendor, &lyraVendorOffers{CreatureEntry: 620, Offers: []lyraVendorOffer{{ItemEntry: 25, MaxCount: 3}, {ItemEntry: 5200500, ConditionID: 2}}}) {
