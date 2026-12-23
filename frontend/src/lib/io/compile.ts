@@ -79,6 +79,7 @@ async function compileSpawns(engine: Engine): Promise<CompileSpawns> {
 		return saved.note ? { note: ` ${saved.note}`, saved: saved.wrote, live: saved.live, failed: false } : noSpawns
 	} catch (err) {
 		console.error(err)
+		if (realmSaves()) return { ...noSpawns, failed: true, note: ` Realm spawn save did not finish. ${err}` }
 		return { note: ` The spawn edits were not saved (${err}), so the server was left alone.`, saved: false, live: false, failed: true }
 	}
 }
@@ -290,7 +291,7 @@ export function compileRegion(engine: Engine, target: CompileTarget) {
 				leftTiles +
 				applyNote(res)
 			if (realm) {
-				setStatus(`${realmTerrain} ${wrote}${spawns.note}`, 15000)
+				setStatus(`${realmTerrain}${spawns.note} ${wrote}`, 15000)
 				return
 			}
 			// Only a continent of the client has map data to rebuild this way, and only when a tile changed.
