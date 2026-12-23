@@ -958,7 +958,10 @@ func (a *App) ListDisplays() ([]vmangos.DisplayEntry, error) {
 // ListObjectDisplays lists every game object display with a model and the objects that use it, for
 // the game object editor's display picker. The world database is optional, as for ListDisplays.
 func (a *App) ListObjectDisplays() ([]vmangos.DisplayEntry, error) {
-	server := a.VmangosPath()
+	server, err := a.vmangosFolder()
+	if err != nil {
+		return nil, err
+	}
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return nil, err
