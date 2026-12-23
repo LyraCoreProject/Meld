@@ -144,8 +144,9 @@ func (a *App) lyraRealmAndData() (*lyracore.Realm, string, error) {
 }
 
 // lyraPlaceholderGUID stands for a new spawn's guid until the save: the realm gives the real one,
-// and the editor numbers its new spawns above every guid it has.
-const lyraPlaceholderGUID = 1
+// and the editor keeps only the low 48 bits of real guids. Start above every possible
+// row while staying in the range of exact, positive JavaScript integers.
+const lyraPlaceholderGUID = 1 << 48
 
 func lyraSettings(l config.LyraCore) lyracore.Settings {
 	return lyracore.Settings{URL: l.URL, Token: l.Token, Database: l.Database}

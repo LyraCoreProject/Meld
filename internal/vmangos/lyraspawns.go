@@ -61,7 +61,7 @@ func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size i
 		s.Orientation = float32(r.Float("orientation"))
 		s.MovementType = int(r.Uint("movement_type"))
 		s.RespawnSecs = int(r.Uint("respawn_secs"))
-		s.RespawnMaxSecs = s.RespawnSecs
+		s.RespawnMaxSecs = int(r.Uint("respawn_max_secs"))
 		s.Kind = KindMonster
 		rows = append(rows, s)
 		fullGUIDs = append(fullGUIDs, guid)
@@ -80,6 +80,8 @@ func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size i
 		s.sx, s.sy, s.height = float32(r.Float("x")), float32(r.Float("y")), float32(r.Float("z"))
 		s.Orientation = float32(r.Float("orientation"))
 		s.Kind = KindObject
+		s.RespawnSecs = int(r.Uint("respawn_min_secs"))
+		s.RespawnMaxSecs = int(r.Uint("respawn_max_secs"))
 		q := [4]float64{r.Float("rotation_0"), r.Float("rotation_1"), r.Float("rotation_2"), r.Float("rotation_3")}
 		s.Tilt = tiltOf(float64(s.Orientation), q)
 		rows = append(rows, s)
@@ -125,8 +127,11 @@ func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size i
 			s.Type = int(r.Uint("type_id"))
 			s.display = uint32(r.Uint("display_id"))
 			s.scale = float32(r.Float("size"))
-			s.RespawnSecs = int(r.Uint("respawn_secs"))
-			s.RespawnMaxSecs = s.RespawnSecs
+			if s.RespawnMaxSecs == 0 {
+				s.RespawnSecs = int(r.Uint("respawn_secs"))
+			} else {
+				s.RespawnSecs = min(max(s.RespawnSecs, 1), s.RespawnMaxSecs)
+			}
 		}
 	})
 	if err != nil {

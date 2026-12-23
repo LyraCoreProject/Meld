@@ -137,22 +137,24 @@
 		>
 		<label
 			>Respawn s <input
+				disabled={realm && (!creature || !!s.respawnMaxSecs)}
 				type="number"
 				min="0"
 				step="10"
 				value={s.respawnSecs}
 				onchange={(e) => {
 					const v = int(e)
-					if (v !== null) edit({ respawnSecs: Math.max(0, v), respawnMaxSecs: Math.max(v, s.respawnMaxSecs) }, 'Respawn time')
+					if (v !== null) edit(realm ? { respawnSecs: Math.max(0, v) } : { respawnSecs: Math.max(0, v), respawnMaxSecs: Math.max(v, s.respawnMaxSecs) }, 'Respawn time')
 				}}
 			/></label
 		>
 		<label
 			>to s <input
+				disabled={realm}
 				type="number"
 				min="0"
 				step="10"
-				value={s.respawnMaxSecs}
+				value={realm ? s.respawnMaxSecs || s.respawnSecs : s.respawnMaxSecs}
 				onchange={(e) => {
 					const v = int(e)
 					if (v !== null) edit({ respawnMaxSecs: Math.max(s.respawnSecs, v) }, 'Respawn time')
@@ -160,6 +162,10 @@
 			/></label
 		>
 	</div>
+
+	{#if realm}
+		<p class="dim">{creature ? 'Meld can change a creature’s delay only when the Realm has no maximum.' : 'Game object respawn times are read-only on a Realm.'}</p>
+	{/if}
 
 	<PoolFields {s} {panel} act={spawnAct} />
 

@@ -210,7 +210,7 @@ func callLyraSpawns(realm *lyracore.Realm, ops []lyraEdit, res *Result) error {
 	if errors.As(err, &response) {
 		switch response.StatusCode {
 		case stdb.ReducerFailedStatus:
-			return fmt.Errorf("realm refused the spawn batch: %s", response.Body)
+			return fmt.Errorf("realm refused the spawn batch: %w", err)
 		case http.StatusBadRequest:
 			return fmt.Errorf("invalid spawn edits (HTTP 400). Check that Meld and the Realm use matching versions: %w", err)
 		}
@@ -235,6 +235,9 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 	for _, e := range sorted {
 		s := e.Spawn
 		name := label(s)
+		if !e.Created && s.GUID >= 1<<48 {
+			return nil, Result{}, fmt.Errorf("%s still has a temporary guid. Reload the region", name)
+		}
 		if s.Map > MaxGameMap || (!e.Created && s.GUID <= 0) {
 			res.Skipped = append(res.Skipped, name+": not on a map the realm has")
 			continue
@@ -251,7 +254,7 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			res.Deleted++
 			continue
 		}
-		res.Skipped = append(res.Skipped, lyraUnsupported(s, e.Original)...)
+		res.Skipped = append(res.Skipped, lyraUnsupported(e)...)
 		if s.Kind == GameObject {
 			fields := lyraObject(s, 1)
 			if e.Created {
@@ -270,10 +273,14 @@ func lyraEdits(edits []Edit, states map[int]uint8) ([]lyraEdit, Result, error) {
 			res.Skipped = append(res.Skipped, name+": changing the creature drops event links, formation, addon values and the respawn range")
 			ops = append(ops, lyraEdit{"deleteCreature": lyracore.CreatureGUID(s.GUID)})
 		}
+		if s.RespawnMin < 0 || s.RespawnMin > math.MaxUint32 {
+			return nil, Result{}, fmt.Errorf("%s: invalid respawn delay %d", name, s.RespawnMin)
+		}
 		place := lyraCreature(s)
-		// Changing the minimum also clears the realm's respawn range. Zero is valid on existing rows.
-		if !create && s.RespawnMin == 0 {
-			place.RespawnSecs = 0
+		// Changing the minimum clears a stored maximum even with rest: null.
+		// Preserve both ends of an imported range. Zero is valid on existing rows.
+		if !create && e.Original != nil && e.Original.RespawnMax != 0 {
+			place.RespawnSecs = uint32(e.Original.RespawnMin)
 		}
 		if create {
 			ops = append(ops, lyraEdit{"createCreature": map[string]any{"entry": uint32(s.Entry), "placement": place}})
@@ -317,13 +324,12 @@ func lyraPatrol(guid int, path []PathPoint) lyraEdit {
 }
 
 func lyraCreature(s Spawn) lyraPlacement {
-	lo, _ := respawn(s)
 	move := s.MovementType
 	if move < 0 || move > 3 {
 		move = 0
 	}
 	return lyraPlacement{MapID: uint32(s.Map), X: float32(s.X), Y: float32(s.Y), Z: float32(s.Z), Orientation: float32(s.O),
-		MovementType: uint8(move), RespawnSecs: uint32(lo)}
+		MovementType: uint8(move), RespawnSecs: uint32(s.RespawnMin)}
 }
 
 func lyraObject(s Spawn, state uint8) lyraObjectFields {
@@ -332,25 +338,47 @@ func lyraObject(s Spawn, state uint8) lyraObjectFields {
 		Orientation: float32(s.O), State: state, Rotation0: float32(q[0]), Rotation1: float32(q[1]), Rotation2: float32(q[2]), Rotation3: float32(q[3])}
 }
 
+// lyraWanderYD is how far a creature Meld creates wanders: its row stores 0, for which the realm
+// uses its own radius (WANDER_RADIUS in module/src/creatures/ai.rs).
+const lyraWanderYD = 6
+
 // lyraUnsupported names spawn changes Meld cannot write to a LyraCore realm.
-func lyraUnsupported(s Spawn, orig *Spawn) []string {
-	if orig == nil {
-		return nil
-	}
+func lyraUnsupported(e Edit) []string {
+	s, orig := e.Spawn, e.Original
 	var out []string
 	note := func(what string) {
 		out = append(out, fmt.Sprintf("%s: Meld cannot save its %s on a LyraCore realm", label(s), what))
+	}
+	// An area paste can carry a range even when the Operator never edited it.
+	if e.Created && s.Kind == Creature && s.RespawnMax != 0 && s.RespawnMax != s.RespawnMin {
+		note("copied respawn range (only the minimum is sent)")
+	}
+	if e.Created && s.Kind == GameObject && s.RespawnMax != 0 {
+		note("respawn time (its template's is used)")
+	}
+	// The Original of a brushed or pasted spawn already holds its wander distance.
+	if e.Created && s.Kind == Creature && s.MovementType == 1 && math.Abs(s.WanderDistance-lyraWanderYD) > 1e-3 {
+		note(fmt.Sprintf("wander distance (the realm uses %d yards)", lyraWanderYD))
+	}
+	if orig == nil {
+		return out
 	}
 	if s.Entry == orig.Entry && math.Abs(s.Scale-orig.Scale) > 1e-3 {
 		note("scale")
 	}
 	if s.Kind != Creature {
+		if !e.Created && (s.RespawnMin != orig.RespawnMin || s.RespawnMax != orig.RespawnMax) {
+			note("game object respawn time")
+		}
 		return out
+	}
+	if !e.Created && (s.RespawnMax != orig.RespawnMax || (orig.RespawnMax != 0 && s.RespawnMin != orig.RespawnMin)) {
+		note("respawn range")
 	}
 	if s.Display != orig.Display || s.Equipment != orig.Equipment || s.StandState != orig.StandState || s.EmoteState != orig.EmoteState || s.SheathState != orig.SheathState {
 		note("look (display, equipment or pose)")
 	}
-	if math.Abs(s.WanderDistance-orig.WanderDistance) > 1e-3 {
+	if !e.Created && math.Abs(s.WanderDistance-orig.WanderDistance) > 1e-3 {
 		note("wander distance")
 	}
 	if s.Leader != orig.Leader || s.FollowDist != orig.FollowDist || s.FollowAngle != orig.FollowAngle {

@@ -15,7 +15,8 @@ import { TILE_CHUNKS } from '../wow/format'
 import { vmangos } from '../wails/models'
 import { EventsOn } from '../wails/runtime'
 import { applyNote } from './applyNote'
-import { finishSpawnSave, retrySpawnReload } from '../engine/spawnSave'
+import { saveRealmSpawns } from '../engine/spawnSave'
+import { spawnKey } from '../world/spawnKey'
 import { countOf, pickSpawnEdits, skippedTiles } from './leaveOut'
 import { publishCmangosMap } from './publish'
 
@@ -41,21 +42,23 @@ export function saveSpawns(engine: Engine) {
  */
 async function writeSpawns(engine: Engine): Promise<{ note: string; wrote: boolean; live: boolean }> {
 	const doc = engine.activeDocument()
-	await retrySpawnReload(doc)
-	if (doc !== engine.activeDocument()) throw new Error('The active region changed. Save again in the original tab.')
 	const b = editor.regionBlock
 	const { write, kept } = regionSpawnEdits(engine)
 	if (!b || !editor.regionMap) return { note: '', wrote: false, live: false }
-	if (write.length === 0) return { note: kept.length ? leftOutNote(kept.length) : '', wrote: false, live: false }
 	const region: [string, number, number, number] = [editor.regionMap, b.x, b.y, b.size]
+	if (realmSaves() && (write.length || doc.spawnLayer.realmSave)) {
+		const note = await saveRealmSpawns(engine, doc, region, write, kept)
+		return { note: kept.length ? `${note} ${leftOutNote(kept.length)}` : note, wrote: true, live: true }
+	}
+	if (write.length === 0) return { note: kept.length ? leftOutNote(kept.length) : '', wrote: false, live: false }
 	const res = await ApplySpawnEdits(...region, write)
-	await finishSpawnSave(engine, doc, region, write, kept, res)
+	const keys = kept.length ? write.map((e) => spawnKey(e.spawn)) : undefined
+	if (doc === engine.activeDocument()) engine.markSpawnsSaved(keys)
+	else doc.spawnLayer.markSaved(keys)
 	const skipped = res.skipped?.length ? ` Not written: ${res.skipped.join('; ')}.` : ''
 	const left = kept.length ? ` ${leftOutNote(kept.length)}` : ''
 	const counts = `${res.added} added, ${res.changed} changed, ${res.deleted} deleted.${skipped}${left}`
-	if (!res.live) return { note: `Saved spawns to the world database: ${counts}`, wrote: true, live: false }
-	if (res.patrolError) return { note: `Spawns saved, but new patrols are pending. Save Spawns again to retry. ${res.patrolError} ${counts}`, wrote: true, live: true }
-	return { note: `Saved spawns to the realm, live now: ${counts}`, wrote: true, live: true }
+	return { note: `Saved spawns to the world database: ${counts}`, wrote: true, live: false }
 }
 
 /** The active region's spawn edits, less those unticked in the Changes window (#960), which stay edits. */

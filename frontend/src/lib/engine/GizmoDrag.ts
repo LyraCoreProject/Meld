@@ -204,7 +204,7 @@ export class GizmoDrag {
 			if (!s || (s.orientation === d.orientation && s.y === d.y)) return
 			const before: SpawnFields = d.handle === 'ring' ? { orientation: d.orientation } : { y: d.y }
 			const after: SpawnFields = d.handle === 'ring' ? { orientation: s.orientation } : { y: s.y }
-			h.history.push({ label: `${d.handle === 'ring' ? 'Turn' : 'Raise'} ${s.name}`, undo: () => applySpawn(layer, key, before), redo: () => applySpawn(layer, key, after) })
+			h.history.push({ spawns: true, label: `${d.handle === 'ring' ? 'Turn' : 'Raise'} ${s.name}`, undo: () => applySpawn(layer, key, before), redo: () => applySpawn(layer, key, after) })
 			return
 		}
 		if (d.kind === 'group') {

@@ -85,7 +85,7 @@ export async function withLook(s: vmangos.WorldSpawn, vals: SpawnFields, dress: 
 export function applySpawn(layer: SpawnLayer, key: string, vals: SpawnFields, live = false) {
 	const s = layer.get(key)
 	if (!s) return
-	layer.touch(s)
+	if (!layer.touch(s)) return
 	Object.assign(s, vals)
 	layer.refresh(s)
 	// Mid-drag (live) only the edit count moves; the Inspector's copy catches up when the drag ends.
@@ -137,6 +137,7 @@ function pick(s: vmangos.WorldSpawn, keys: string[]): SpawnFields {
  * changed). Spawns no longer in the layer are left out; null when none is.
  */
 export function spawnsChange(layer: SpawnLayer, changes: readonly SpawnChange[], label: string): Command | null {
+	if (!layer.canEdit()) return null
 	const list = changes.filter((c) => layer.get(c.key))
 	if (!list.length) return null
 	const before = list.map((c) => ({ key: c.key, vals: pick(layer.get(c.key)!, Object.keys(c.vals)) }))
@@ -144,23 +145,24 @@ export function spawnsChange(layer: SpawnLayer, changes: readonly SpawnChange[],
 		for (const c of l) {
 			const s = layer.get(c.key)
 			if (!s) continue
-			layer.touch(s)
+			if (!layer.touch(s)) return
 			Object.assign(s, c.vals)
 			layer.refresh(s)
 		}
 		syncSpawnUi(layer)
 	}
 	apply(list)
-	return { label, undo: () => apply(before.slice().reverse()), redo: () => apply(list) }
+	return { label, spawns: true, undo: () => apply(before.slice().reverse()), redo: () => apply(list) }
 }
 
 /** Changes a spawn's fields now, as one undoable command (`vals` with its look already resolved). */
 export function spawnChange(layer: SpawnLayer, key: string, vals: SpawnFields, label: string): Command | null {
 	const s = layer.get(key)
 	if (!s) return null
+	if (!layer.canEdit()) return null
 	const before = pick(s, Object.keys(vals))
 	applySpawn(layer, key, vals)
-	return { label, undo: () => applySpawn(layer, key, before), redo: () => applySpawn(layer, key, vals) }
+	return { label, spawns: true, undo: () => applySpawn(layer, key, before), redo: () => applySpawn(layer, key, vals) }
 }
 
 function addTo(layer: SpawnLayer, s: vmangos.WorldSpawn, original?: vmangos.WorldSpawn) {
@@ -218,7 +220,7 @@ export function newCreatureSpawn(t: vmangos.CreatureTemplate, guid: number, x: n
 		z,
 		orientation,
 		respawnSecs: 300,
-		respawnMaxSecs: 300,
+		respawnMaxSecs: ui.realm ? 0 : 300,
 		display: t.display,
 		ownDisplay: false,
 		ownEquipment: false,
@@ -306,8 +308,9 @@ export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: numbe
 		y,
 		z,
 		orientation,
-		respawnSecs: 300,
-		respawnMaxSecs: 300,
+		// A Realm uses the template's delay, so none is claimed here.
+		respawnSecs: ui.realm ? 0 : 300,
+		respawnMaxSecs: ui.realm ? 0 : 300,
 		display: t.display,
 		ownDisplay: false,
 		ownEquipment: false,
@@ -335,7 +338,7 @@ export function newObjectSpawn(t: vmangos.ObjectTemplate, guid: number, x: numbe
 /** Adds a spawn now, as one undoable command. */
 export function spawnAdd(layer: SpawnLayer, s: vmangos.WorldSpawn, label: string): Command {
 	addTo(layer, s)
-	return { label, undo: () => removeFrom(layer, s), redo: () => addTo(layer, s) }
+	return { label, spawns: true, undo: () => removeFrom(layer, s), redo: () => addTo(layer, s) }
 }
 
 /**
@@ -347,6 +350,7 @@ export function spawnsAdd(layer: SpawnLayer, list: readonly vmangos.WorldSpawn[]
 	add()
 	return {
 		label,
+		spawns: true,
 		undo: () =>
 			spawnsBatch(layer, () => {
 				for (let i = list.length - 1; i >= 0; i--) removeFrom(layer, list[i])
@@ -362,11 +366,13 @@ export function spawnsAdd(layer: SpawnLayer, list: readonly vmangos.WorldSpawn[]
 export function spawnDelete(layer: SpawnLayer, key: string, label: string): Command | null {
 	const s = layer.get(key)
 	if (!s) return null
+	if (!layer.canEdit()) return null
 	const orphans = leads(s) ? followersOf(layer.spawns, s.guid).map((f) => ({ key: spawnKey(f), vals: { ...NO_FORMATION } })) : []
 	const ungroup = orphans.length ? spawnsChange(layer, orphans, label) : null
 	removeFrom(layer, s)
 	return {
 		label,
+		spawns: true,
 		undo: () => {
 			addTo(layer, s)
 			ungroup?.undo()
