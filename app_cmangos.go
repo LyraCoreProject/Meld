@@ -58,6 +58,9 @@ func (a *App) UpdateCMaNGOSServer(mapID int) (err error) {
 			a.serverBusy.Store(false)
 		}
 	}()
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	clientDir, err := a.clientRoot()
 	if err != nil {
 		return err
@@ -105,6 +108,9 @@ func (a *App) PublishCMaNGOSMap(m vmangos.MapSpec) (sqlPath string, err error) {
 			a.serverBusy.Store(false)
 		}
 	}()
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	clientDir, err := a.clientRoot()
 	if err != nil {
 		return "", err

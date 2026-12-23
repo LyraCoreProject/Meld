@@ -75,7 +75,7 @@ func (a *App) installClientFiles(dataDir string, files []mpq.File) (string, erro
 // worldRunning says whether the world server runs, so a save the server reads only at its start says
 // to restart it.
 func (a *App) worldRunning() bool {
-	if externalOn() {
+	if a.LyraCore().URL != "" || externalOn() {
 		// The local world server doesn't read the external database (#856).
 		return false
 	}

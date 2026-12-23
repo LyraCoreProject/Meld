@@ -55,6 +55,7 @@
 
 	let editor = $state<EditorExports>()
 	let unsaved = false
+	let ready = $state(false)
 	let opened = false
 	let closing = false
 
@@ -129,6 +130,8 @@
 		forwardStatus((text, timeout) => sendEditorCommand({ type: 'status', text, timeout }))
 		const offState = onToolState<EditorView>(kind, (msg) => {
 			applyLook(msg.look)
+			ui.realm = msg.state.realm
+			ready = true
 			const p = msg.state.prefs
 			fromMain = { ...p }
 			for (const k of EDITOR_PREF_KEYS) if (k in p) Object.assign(prefs, { [k]: p[k] })
@@ -155,10 +158,12 @@
 </script>
 
 <svelte:window {onkeydown} />
-{#await EDITORS[kind]() then m}
-	{@const Editor = m.default}
-	<Editor bind:this={editor} onunsaved={setUnsaved} />
-{/await}
+{#if ready}
+	{#await EDITORS[kind]() then m}
+		{@const Editor = m.default}
+		<Editor bind:this={editor} onunsaved={setUnsaved} />
+	{/await}
+{/if}
 {#if windowWeaponPick.pick && weaponSpawn}
 	<Modal title="{SLOTS[windowWeaponPick.pick.slot]} of {weaponSpawn.name}" width={980} onclose={closeWeapons}>
 		<WeaponPicker which={windowWeaponPick.pick.slot} selected={weaponSpawn.equipItems?.[windowWeaponPick.pick.slot] ?? 0} onpick={pickWeapon} />

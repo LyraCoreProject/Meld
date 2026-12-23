@@ -321,10 +321,8 @@ type ZoneWeatherList struct {
 
 // ZoneWeather reads every zone's weather chances for the zone editor (#185).
 func (a *App) ZoneWeather() (ZoneWeatherList, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
-	if !hasDB(server) {
+	server := a.VmangosPath()
+	if !a.hasDB(server) {
 		return ZoneWeatherList{}, nil
 	}
 	zones, err := vmangos.ReadWeather(server)
@@ -333,6 +331,9 @@ func (a *App) ZoneWeather() (ZoneWeatherList, error) {
 
 // applySQL runs script in the server's world database.
 func (a *App) applySQL(server, script string) error {
+	if a.LyraCore().URL != "" {
+		return errLyraUnsupported
+	}
 	if a.runSQL != nil {
 		return a.runSQL(server, script)
 	}
@@ -378,10 +379,10 @@ func (a *App) saveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather, f
 	if err != nil {
 		return res, err
 	}
-	if !hasDB(server) && len(weather) > 0 {
+	if !a.hasDB(server) && len(weather) > 0 {
 		return res, errors.New("the weather is the server's: set the VMaNGOS server folder first")
 	}
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if err := a.applySQL(server, vmangos.AreaSQL(rows)+weatherSQL); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -409,6 +410,9 @@ func (a *App) saveAreas(rows []vmangos.AreaRow, weather []vmangos.ZoneWeather, f
 // of ids (all of the map's when empty) as the client has them, and with a server folder set their
 // zones' weather. Returns the path, or "" if cancelled.
 func (a *App) ExportAreas(mapID uint32, ids []uint32, suggested string) (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return "", err
@@ -434,11 +438,9 @@ func (a *App) ExportAreas(mapID uint32, ids []uint32, suggested string) (string,
 			}
 		}
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	var weather []vmangos.ZoneWeather
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if weather, err = vmangos.ReadWeather(server); err != nil {
 			return "", fmt.Errorf("the server's weather: %w", err)
 		}
@@ -456,7 +458,7 @@ func (a *App) ExportAreas(mapID uint32, ids []uint32, suggested string) (string,
 	if err == nil {
 		defer closeLooks()
 	}
-	script, err := vmangos.AreaScript(rows, weather, hasDB(server), mapName, looks, time.Now())
+	script, err := vmangos.AreaScript(rows, weather, a.hasDB(server), mapName, looks, time.Now())
 	if err != nil {
 		return "", err
 	}
@@ -472,6 +474,9 @@ func (a *App) ExportAreas(mapID uint32, ids []uint32, suggested string) (string,
 
 // OpenAreasDialog asks for an SQL script of zones to import. Returns "" if cancelled.
 func (a *App) OpenAreasDialog() (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	return a.openFile(dialogOptions{Title: "Import Zones", Filters: sqlFilters})
 }
 
@@ -495,16 +500,17 @@ func (a *App) planAreaImport(server, path string) (vmangos.AreaImport, []vmangos
 		return vmangos.AreaImport{}, nil, nil, nil, err
 	}
 	defer closeLooks()
-	return vmangos.PlanAreaImport(dbc, string(b), vmangos.LoadAreaRefs(dataDir), looks, hasDB(server))
+	return vmangos.PlanAreaImport(dbc, string(b), vmangos.LoadAreaRefs(dataDir), looks, a.hasDB(server))
 }
 
 // PlanAreaImport says what importing the zones of the SQL script at path would write: which areas
 // are new and which replace one of this client's, the exploration bits that move, the weather, and
 // the maps, zones, sounds and lights this client lacks.
 func (a *App) PlanAreaImport(path string) (vmangos.AreaImport, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	if a.LyraCore().URL != "" {
+		return vmangos.AreaImport{}, errLyraUnsupported
+	}
+	server := a.VmangosPath()
 	plan, _, _, _, err := a.planAreaImport(server, path)
 	return plan, err
 }
@@ -564,11 +570,9 @@ func (a *App) AreaTriggers(mapID uint32) (AreaTriggerList, error) {
 	if res.Triggers, err = vmangos.ReadAreaTriggers(dbc, mapID); err != nil {
 		return res, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	var top uint32
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if top, err = vmangos.TriggerExtras(server, res.Triggers); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -601,7 +605,7 @@ func (a *App) SaveAreaTriggers(rows []vmangos.AreaTrigger, remove []uint32) (Are
 	if err != nil {
 		return res, err
 	}
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if err := a.applySQL(server, vmangos.AreaTriggerSQL(rows, remove)); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -623,6 +627,9 @@ func (a *App) SaveAreaTriggers(rows []vmangos.AreaTrigger, remove []uint32) (Are
 // (#943): the triggers of ids (all of the map's when empty) as the client has them, and with a server
 // folder set their names and teleports. Returns the path, or "" if cancelled.
 func (a *App) ExportAreaTriggers(mapID uint32, ids []uint32, suggested string) (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return "", err
@@ -648,10 +655,8 @@ func (a *App) ExportAreaTriggers(mapID uint32, ids []uint32, suggested string) (
 			}
 		}
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
-	if hasDB(server) && len(rows) > 0 {
+	server := a.VmangosPath()
+	if a.hasDB(server) && len(rows) > 0 {
 		if _, err := vmangos.TriggerExtras(server, rows); err != nil {
 			return "", fmt.Errorf("world database: %w", err)
 		}
@@ -664,7 +669,7 @@ func (a *App) ExportAreaTriggers(mapID uint32, ids []uint32, suggested string) (
 			}
 		}
 	}
-	script, err := vmangos.TriggerScript(rows, hasDB(server), mapName, time.Now())
+	script, err := vmangos.TriggerScript(rows, a.hasDB(server), mapName, time.Now())
 	if err != nil {
 		return "", err
 	}
@@ -680,6 +685,9 @@ func (a *App) ExportAreaTriggers(mapID uint32, ids []uint32, suggested string) (
 
 // OpenAreaTriggersDialog asks for an SQL script of area triggers to import. Returns "" if cancelled.
 func (a *App) OpenAreaTriggersDialog() (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	return a.openFile(dialogOptions{Title: "Import Area Triggers", Filters: sqlFilters})
 }
 
@@ -706,7 +714,7 @@ func (a *App) planTriggerImport(server, path string) (vmangos.TriggerImport, []v
 		}
 	}
 	var lookup func([]uint32) (map[uint32]vmangos.AreaTrigger, error)
-	if hasDB(server) {
+	if a.hasDB(server) {
 		lookup = func(ids []uint32) (map[uint32]vmangos.AreaTrigger, error) {
 			rows := make([]vmangos.AreaTrigger, len(ids))
 			for i, id := range ids {
@@ -729,9 +737,10 @@ func (a *App) planTriggerImport(server, path string) (vmangos.TriggerImport, []v
 // which triggers are new and which replace one of this client's, their names and teleports, and the
 // maps this client lacks.
 func (a *App) PlanAreaTriggerImport(path string) (vmangos.TriggerImport, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	if a.LyraCore().URL != "" {
+		return vmangos.TriggerImport{}, errLyraUnsupported
+	}
+	server := a.VmangosPath()
 	plan, _, err := a.planTriggerImport(server, path)
 	return plan, err
 }
@@ -780,11 +789,9 @@ func (a *App) TaxiNetwork(mapID uint32) (vmangos.TaxiNetwork, error) {
 	if err != nil {
 		return vmangos.TaxiNetwork{}, err
 	}
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	server := a.VmangosPath()
 	var top uint32
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if top, err = vmangos.ServerTaxiMax(server); err != nil {
 			return vmangos.TaxiNetwork{}, fmt.Errorf("world database: %w", err)
 		}
@@ -835,7 +842,7 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 	if err != nil {
 		return res, err
 	}
-	if hasDB(server) {
+	if a.hasDB(server) {
 		if err := a.applySQL(server, vmangos.TaxiSQL(edit.Nodes, edit.RemoveNodes, edit.RemoveRoutes)); err != nil {
 			return res, fmt.Errorf("world database: %w", err)
 		}
@@ -855,7 +862,7 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 	serverTables := func() error {
 		tablesTried = true
 		if server == "" || externalOn() {
-			res.Server = hasDB(server)
+			res.Server = a.hasDB(server)
 			return nil
 		}
 		if _, err := vmangos.InstallServerTaxi(server, out); err != nil {
@@ -873,7 +880,7 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 		return res, serverTables()
 	}
 	res.Patch, res.Waiting, err = a.installClient(dataDir, files, serverTables)
-	if err != nil && hasDB(server) && !tablesTried {
+	if err != nil && a.hasDB(server) && !tablesTried {
 		err = afterDatabase("the flight stops are", err)
 	}
 	return res, err
@@ -883,6 +890,9 @@ func (a *App) SaveTaxi(edit vmangos.TaxiEdit) (AreaSaveResult, error) {
 // stops of stops (all of the map's when empty) and the routes from or to them, as the client has
 // them. Returns the path, or "" if cancelled.
 func (a *App) ExportTaxi(mapID uint32, stops []uint32, suggested string) (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	dataDir, err := a.clientDataDir()
 	if err != nil {
 		return "", err
@@ -937,6 +947,9 @@ func (a *App) ExportTaxi(mapID uint32, stops []uint32, suggested string) (string
 
 // OpenTaxiDialog asks for an SQL script of flight paths to import. Returns "" if cancelled.
 func (a *App) OpenTaxiDialog() (string, error) {
+	if a.LyraCore().URL != "" {
+		return "", errLyraUnsupported
+	}
 	return a.openFile(dialogOptions{Title: "Import Flight Paths", Filters: sqlFilters})
 }
 
@@ -962,7 +975,7 @@ func (a *App) planTaxiImport(server, path string) (vmangos.TaxiImport, vmangos.T
 			maps[m.ID] = true
 		}
 	}
-	plan, edit, err := vmangos.PlanTaxiImport(tt, string(b), maps, hasDB(server))
+	plan, edit, err := vmangos.PlanTaxiImport(tt, string(b), maps, a.hasDB(server))
 	if err == nil && externalOn() && (len(edit.Routes) > 0 || len(edit.RemoveRoutes) > 0) {
 		plan.Refused = append(plan.Refused, errExternalRoutes.Error())
 	}
@@ -973,9 +986,10 @@ func (a *App) planTaxiImport(server, path string) (vmangos.TaxiImport, vmangos.T
 // stops and routes are new, which replace one of this client's or are its already, the routes taken
 // out for flying the same way, and the maps this client lacks.
 func (a *App) PlanTaxiImport(path string) (vmangos.TaxiImport, error) {
-	a.cfgMu.Lock()
-	server := a.cfg.VmangosPath
-	a.cfgMu.Unlock()
+	if a.LyraCore().URL != "" {
+		return vmangos.TaxiImport{}, errLyraUnsupported
+	}
+	server := a.VmangosPath()
 	plan, _, err := a.planTaxiImport(server, path)
 	return plan, err
 }

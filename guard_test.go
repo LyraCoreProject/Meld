@@ -1,15 +1,22 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"Meld/internal/vmangos"
 )
 
 // writerDirArg maps each function that writes into a client's Data folder to the position of the
@@ -310,4 +317,188 @@ func assignsPendingRoot(body *ast.BlockStmt) bool {
 		return !found
 	})
 	return found
+}
+
+// A binding that reads the config directly bypasses the Realm guard. Check
+// all desktop sources, including platform-specific files and config aliases.
+func TestVMaNGOSFolderReadsGoThroughGuard(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := token.NewFileSet()
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(set, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, _ := decl.(*ast.FuncDecl)
+			if fn != nil && path == "app.go" && fn.Name.Name == "vmangosFolder" {
+				continue
+			}
+			getterOrWrite := map[ast.Expr]bool{}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if x.Tok == token.ASSIGN {
+						for _, lhs := range x.Lhs {
+							getterOrWrite[lhs] = true
+						}
+					}
+				case *ast.CallExpr:
+					// Calls to the guarded public getter are fine.
+					getterOrWrite[x.Fun] = true
+				case *ast.SelectorExpr:
+					switch x.Sel.Name {
+					case "VmangosPath":
+						if !getterOrWrite[x] {
+							t.Errorf("%s: read the folder through vmangosFolder", set.Position(x.Pos()))
+						}
+					case "SetExternal", "External", "ReadExternal", "PingExternal":
+						if id, ok := x.X.(*ast.Ident); ok && id.Name == "vmangos" && path != "app_external.go" {
+							t.Errorf("%s: route external database access through app_external.go", set.Position(x.Pos()))
+						}
+					case "WorldRunning":
+						// An empty server folder alone does not stop the process check.
+						if path != "app_characters.go" && (fn == nil || !slices.Contains([]string{"worldRunning", "reloadWorld", "PlayHere", "LaunchGameAt", "consoleSession", "GameCharacter", "CharacterQuest"}, fn.Name.Name)) {
+							t.Errorf("%s: check the server through App.worldRunning", set.Position(x.Pos()))
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+func TestRealmIgnoresServerSettings(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		a := &App{}
+		a.cfg.VmangosPath = t.TempDir()
+		a.cfg.WowPath = t.TempDir()
+		a.cfg.ExternalConf = filepath.Join(t.TempDir(), "missing.conf")
+		if session {
+			a.lyraSession = &lyraSession{url: "realm", tokenFile: filepath.Join(t.TempDir(), "missing")}
+		} else {
+			a.cfg.LyraCore.URL = "realm"
+		}
+		a.runSQL = func(_, _ string) error { t.Fatal("attempted SQL"); return nil }
+		if a.VmangosPath() != "" || a.hasDB("") || a.ExternalDatabaseInfo().Conf != "" || a.worldRunning() {
+			t.Fatal("Realm exposed the local server or external database")
+		}
+		if s, err := a.gameSession(); err != nil || s.ServerRoot != "" {
+			t.Fatalf("game session: server %q, error %v", s.ServerRoot, err)
+		}
+		if st := a.ServerStatus(); st.Available || st.Reason != errLyraUnsupported.Error() {
+			t.Fatalf("server controls: %+v", st)
+		}
+		w := httptest.NewRecorder()
+		a.serveNavTile(w, httptest.NewRequest(http.MethodGet, "/wow/navtile", nil))
+		if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "LyraCore") {
+			t.Fatalf("nav tile: %d %s", w.Code, w.Body)
+		}
+		for name, call := range map[string]func() error{
+			"folder":        func() error { return a.SetVmangosPath("missing") },
+			"read external": func() error { _, err := a.ReadExternalDatabase(a.cfg.ExternalConf); return err },
+			"connect":       func() error { _, err := a.ConnectExternalDatabase(a.cfg.ExternalConf); return err },
+			"start":         a.StartServer, "stop": a.StopServer, "restart": a.RestartServer,
+			"SOAP":                 a.EnableSoap,
+			"level":                func() error { _, err := a.SetCharacterLevel(1); return err },
+			"mail":                 func() error { _, err := a.MailItem(1, 1); return err },
+			"accounts":             func() error { _, err := a.ListAccounts(); return err },
+			"characters":           func() error { _, err := a.ListCharacters(1); return err },
+			"delete character":     func() error { _, err := a.DeleteCharacter(1); return err },
+			"zones":                func() error { _, err := a.SaveAreas(nil, nil); return err },
+			"import zones":         func() error { _, err := a.ImportAreas(""); return err },
+			"portals":              func() error { _, err := a.SaveAreaTriggers(nil, nil); return err },
+			"import portals":       func() error { _, err := a.ImportAreaTriggers(""); return err },
+			"flights":              func() error { _, err := a.SaveTaxi(vmangos.TaxiEdit{}); return err },
+			"import flights":       func() error { _, err := a.ImportTaxi(""); return err },
+			"graveyards":           func() error { _, err := a.SaveGraveyards(nil, nil); return err },
+			"list object displays": func() error { _, err := a.ListObjectDisplays(); return err },
+			"object display":       func() error { _, err := a.OwnObjectDisplay(1); return err },
+			"compile":              func() error { return a.UpdateRegionServer(1, nil) },
+			"publish":              func() error { return a.PublishVmangosMap(vmangos.MapSpec{}) },
+			"compile CMaNGOS":      func() error { return a.UpdateCMaNGOSServer(1) },
+			"publish CMaNGOS":      func() error { _, err := a.PublishCMaNGOSMap(vmangos.MapSpec{}); return err },
+		} {
+			if err := call(); !errors.Is(err, errLyraUnsupported) {
+				t.Errorf("%s (session %t): got %v, want %v", name, session, err, errLyraUnsupported)
+			}
+		}
+		a.lyraSession = nil
+		a.cfg.LyraCore.URL = ""
+		if a.VmangosPath() == "" {
+			t.Fatal("forgot saved folder")
+		}
+	}
+}
+
+type benillaLaunchRecorder struct {
+	vmangos.Runner
+	env []string
+}
+
+func (r *benillaLaunchRecorder) StartEnv(_, _ string, env []string, _ ...string) error {
+	r.env = env
+	return nil
+}
+
+func TestBenillaLaunchSelectsLocalRealm(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, _ := io.ReadAll(r.Body)
+		switch string(q) {
+		case "SELECT id, name FROM game_realm":
+			_, _ = io.WriteString(w, `[{"schema":{"elements":[{"name":{"some":"id"}},{"name":{"some":"name"}}]},"rows":[[1,"Other"],[3,"Selected"]]}]`)
+		case "SELECT local_realm FROM game_realm_list_settings WHERE id = 0":
+			_, _ = io.WriteString(w, `[{"schema":{"elements":[{"name":{"some":"local_realm"}}]},"rows":[[3]]}]`)
+		default:
+			t.Errorf("unexpected query %s", q)
+			http.Error(w, "unknown query", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	a := &App{}
+	a.cfg.LyraCore.URL = srv.URL
+	a.cfg.VmangosPath = t.TempDir()
+	a.cfg.WowPath = t.TempDir()
+	a.cfg.GameClient = "benilla"
+	a.cfg.BenillaPath = t.TempDir()
+	a.cfg.Login.Account = t.Name()
+	a.cfg.Login.Password = t.Name()
+	s, err := a.launchSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &benillaLaunchRecorder{}
+	s.Run = run
+	s.Log = nil
+	if err := s.StartGame(); err != nil {
+		t.Fatal(err)
+	}
+	if s.ServerRoot != "" || !slices.Contains(run.env, "WOW_REALM=Selected") {
+		t.Error("Benilla did not select the local Realm")
+	}
+}
+
+func TestRealmAndExternalDatabaseAreExclusive(t *testing.T) {
+	a := &App{}
+	conf := filepath.Join(t.TempDir(), "missing.conf")
+	vmangos.SetExternal(conf)
+	t.Cleanup(func() { vmangos.SetExternal("") })
+	if err := a.SetLyraCore("realm", "", ""); !errors.Is(err, errDisconnectExternal) {
+		t.Fatalf("switch with external database connected: %v", err)
+	}
+	// A stale external connection must not activate optional database reads.
+	a.cfg.LyraCore.URL = "realm"
+	if a.hasDB("") || a.ExternalDatabaseInfo().Conf != "" {
+		t.Fatal("external database visible on Realm")
+	}
+	if weather, err := a.ZoneWeather(); err != nil || weather.Server {
+		t.Fatalf("unexpected weather database read: %v", err)
+	}
 }
