@@ -22,9 +22,7 @@ const lyraBatch = 150
 // templates like ReadSpawns' and with the creatures' patrol paths (game_creature_waypoint). The map
 // ID comes from the client's Map.dbc.
 //
-// LyraCore keeps less than VMaNGOS: no equipment, addon pose, events, pools or formations, and a
-// creature's respawn time is one number. A spawn's guid is the low 48 bits of LyraCore's (see
-// lyracore.LowGUID).
+// A spawn's guid is the low 48 bits of LyraCore's (see lyracore.LowGUID).
 func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size int) ([]WorldSpawn, error) {
 	if err := checkRegion(x, y, size); err != nil {
 		return nil, err
@@ -157,9 +155,8 @@ func ReadLyraSpawns(realm *lyracore.Realm, dataDir, mapName string, x, y, size i
 	return out, nil
 }
 
-// readLyraWaypoints gives the creatures their patrol paths: a creature with game_creature_waypoint
-// rows walks them in id order (LyraCore's patrol, whatever its movement type says), so it shows as
-// one that walks waypoints (movement type 2).
+// Patrols are ordered by id. Imported creatures can have a path with any movement type,
+// including cyclic (3), so loading a path must leave movement_type alone.
 func readLyraWaypoints(c *stdb.Client, db string, spawns []WorldSpawn, guids []uint64, x, y int) error {
 	keys := map[uint64]bool{}
 	for _, g := range guids {
@@ -183,9 +180,14 @@ func readLyraWaypoints(c *stdb.Client, db string, spawns []WorldSpawn, guids []u
 		}
 		sx, sy := r.Float("x"), r.Float("y")
 		paths[i] = append(paths[i], point{id: r.Uint("id"), w: Waypoint{
-			X: float32(zp - sy - float64(x)*t),
-			Z: float32(zp - sx - float64(y)*t),
-			Y: float32(r.Float("z")),
+			X:              float32(zp - sy - float64(x)*t),
+			Z:              float32(zp - sx - float64(y)*t),
+			Y:              float32(r.Float("z")),
+			WaitMs:         int(r.Uint("wait_ms")),
+			Orientation:    float32(r.Float("orientation")),
+			WanderDistance: float32(r.Float("wander_yd")),
+			ScriptID:       int(r.Uint("script_id")),
+			SourcePoint:    uint32(r.Uint("source_point")),
 		}})
 	})
 	if err != nil {
@@ -198,7 +200,6 @@ func readLyraWaypoints(c *stdb.Client, db string, spawns []WorldSpawn, guids []u
 			w[k] = p[k].w
 		}
 		spawns[i].Waypoints = w
-		spawns[i].MovementType = 2
 	}
 	return nil
 }

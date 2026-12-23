@@ -2477,6 +2477,12 @@ export interface Result {
      * Live says the edits went into a running LyraCore realm, which shows them at once.
      */
     "live": boolean;
+
+    /**
+     * A failed second call leaves the new patrols pending, in the original guid order.
+     */
+    "patrolError"?: string;
+    "patrolGuids"?: number[] | null;
 }
 
 /**
@@ -3426,6 +3432,7 @@ export interface Waypoint {
     "waitMs": number;
     "wanderDistance": number;
     "scriptId": number;
+    "sourcePoint"?: number;
 }
 
 /**
