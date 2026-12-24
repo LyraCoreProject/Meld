@@ -1,5 +1,5 @@
 // Writes the generated half of ../THIRD_PARTY_NOTICES.md: every library the shipped app bundles
-// (the npm runtime closure of frontend/package.json "dependencies", and the Go modules in the
+// (Vite production modules and declared runtime dependencies, and the Go modules in the
 // binary's build graph for Windows and Linux) with its licence and the licence file's text.
 //
 //   bun scripts/notices.mjs            rewrite THIRD_PARTY_NOTICES.md (make notices)
@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const frontend = resolve(here, '..')
@@ -94,13 +95,43 @@ function walk(name, fromDir) {
 		failures.push(`npm: ${name} is not installed (run bun install in frontend)`)
 		return
 	}
+	const j = includePackage(dir)
+	if (!j) return
+	for (const dep of Object.keys(j.dependencies ?? {})) walk(dep, dir)
+}
+
+function includePackage(dir) {
 	const j = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
 	const key = `${j.name}@${j.version}`
 	if (npm.has(key)) return
 	npm.set(key, { name: j.name, version: j.version, dir, licence: normalizeSpdx(npmLicence(j)) })
-	for (const dep of Object.keys(j.dependencies ?? {})) walk(dep, dir)
+	return j
 }
 for (const dep of Object.keys(pkg.dependencies ?? {})) walk(dep, frontend)
+
+// Compiler-injected imports (including Svelte) can come from any manifest section.
+function collectModules() {
+	return {
+		name: 'notice-production-modules',
+		generateBundle() {
+			for (const id of this.getModuleIds()) {
+				const match = id
+					.split('?')[0]
+					.replaceAll('\\', '/')
+					.match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//)
+				if (match && existsSync(join(match[1], 'package.json'))) includePackage(match[1])
+			}
+		},
+	}
+}
+
+await build({
+	root: frontend,
+	build: { write: false },
+	plugins: [collectModules()],
+	worker: { plugins: () => [collectModules()] },
+})
+if (!npm.has('svelte@' + JSON.parse(readFileSync(join(nm, 'svelte/package.json'), 'utf8')).version)) failures.push('npm: Vite did not report the Svelte runtime')
 
 // ---- npm: everything installed, for the allow list ----------------------------------------
 
@@ -181,7 +212,7 @@ function section(kind, title, intro) {
 
 const generated =
 	`${MARK}\n\n` +
-	section('npm', 'Bundled npm packages', "Compiled into the app's frontend bundle (`frontend/dist`, embedded in the binary): the runtime dependencies of `frontend/package.json` and theirs.") +
+	section('npm', 'Bundled npm packages', 'Includes the production modules Vite processes for the app and its workers, plus the declared runtime dependency tree. Some modules can be removed during optimisation.') +
 	section('go', 'Linked Go modules', 'Linked into the Windows and Linux binaries (`go list -deps`, the `production,gtk3` build tags).') +
 	'## Build-time tools\n\nThe frontend build uses tools that are not shipped, among them `lightningcss` (MPL-2.0, pulled in by Vite as its CSS minifier). They are used unmodified and none of their code is in the app.\n'
 
