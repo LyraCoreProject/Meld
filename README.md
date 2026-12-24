@@ -1,13 +1,19 @@
 # Meld
 
+[Website](https://lyracoreproject.github.io/) · [Docs](https://lyracoreproject.github.io/docs/) · [Discord](https://discord.gg/Gakp3XF3D4)
+
+This is the LyraCore fork. Start your Realm, then run `lyracore editor` in its project folder. The Official Release includes Meld. See the [World Editor guide](https://lyracoreproject.github.io/docs/world-editor/) for prerequisites and supported edits.
+
+Report bugs in the [LyraCore repository's issues](https://github.com/LyraCoreProject/LyraCore/issues).
+
+## Upstream export and build instructions
+
 A fast 3D map editor for World of Warcraft 1.12.1, for Windows and Linux. Sculpt terrain, paint
 textures, place models, water and creatures, and compile the result into your own 1.12 client and
 VMaNGOS server. Models and textures are read live from your client's MPQ archives; nothing from the
 game is bundled.
 
 Built with [Wails v3](https://wails.io) (Go), Svelte 5 and Three.js.
-
-## Getting started
 
 To build Meld you need:
 
@@ -50,9 +56,7 @@ client by Sam; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-World of Warcraft is a trademark of Blizzard Entertainment, Inc. Meld is not affiliated with or
-endorsed by Blizzard Entertainment, and it ships no Blizzard assets: every model, texture and table
-it shows is read from your own 1.12.1 client.
-
 Meld's own code is licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.
 Code ported from other projects keeps its notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This project is not affiliated with, endorsed by or sponsored by Blizzard Entertainment, Inc. World of Warcraft is a trademark of Blizzard Entertainment, Inc. LyraCore ships no game client and no game files: you need your own 1.12.1 client.
