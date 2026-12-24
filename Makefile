@@ -41,6 +41,7 @@ frontend-build:
 
 build-linux: frontend-build
 	go build -tags "production $(LINUX_TAGS)" -trimpath -ldflags "-w -s" -o build/bin/Meld .
+	$(MAKE) notices-check
 
 # macOS: the program alone, not an app bundle, so it is started from a terminal (build/bin/Meld). No CI
 # job and no machine of the owner's builds it; scripts/setup-macos.sh installs what it needs.
