@@ -222,7 +222,12 @@ const head = at >= 0 ? current.slice(0, at) : current.replace(/\s*$/, '\n\n')
 const next = head + generated
 
 if (process.argv.includes('--check')) {
-	if (at < 0 || current !== next) failures.push('THIRD_PARTY_NOTICES.md is out of date: run make notices')
+	if (at < 0 || current !== next) {
+		failures.push('THIRD_PARTY_NOTICES.md is out of date: run make notices')
+		for (const e of entries) {
+			if (!current.includes(`### ${e.name} ${e.version}\n`)) failures.push(`missing ${e.kind} notice for ${e.name}@${e.version}`)
+		}
+	}
 	if (failures.length) {
 		console.error('notices check failed:\n  ' + failures.join('\n  '))
 		process.exit(1)
