@@ -14,7 +14,7 @@
 //   bun run probe --restart-page         restart `make dev-page` (kill its wails3, Meld-page and Vite processes, start it again) and exit (#864); a run does the same by itself when
 //                                        a Go file is newer than the running Go side, unless another live loop or probe run uses the page
 //   bun run probe --all --shard 1/2      every second probe of the picked set, from the first (#669); --shard 2/2 runs the rest
-//   bun run probe weather-wind --at 03c23de  run against that commit's frontend (probes/at.mjs, #873): a temporary worktree and its own
+//   bun run probe weather-wind --at 491b7e4  run against that commit's frontend (probes/at.mjs, #873): a temporary worktree and its own
 //                                        Vite, proxying the Go side to the running dev page; the probes and lib.js stay this checkout's
 //
 // A probe whose header holds `// quarantine: #<issue>` (#399), a flake parked while its issue is open, is left out of --all,
