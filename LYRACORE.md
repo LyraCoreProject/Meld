@@ -97,8 +97,8 @@ SpacetimeDB reports reducer failures with HTTP 530, as defined by its
 Transport and server failures remain errors rather than editor Refusals.
 
 The mapping follows LyraCore's importer at
-[`6175c248`, `build_items_and_loot`](https://github.com/LyraCoreProject/LyraCore/blob/6175c24889203ca13a3a8d6b95e23d43e504fbbb/importer/src/world_import.rs)
-and its [`it` column names](https://github.com/LyraCoreProject/LyraCore/blob/6175c24889203ca13a3a8d6b95e23d43e504fbbb/importer/src/dump.rs).
+[`e5a6e53d`, `build_items_and_loot`](https://github.com/LyraCoreProject/LyraCore/blob/e5a6e53d0efa00311828e6b03a6a19a4b153bb66/importer/src/world_import.rs)
+and its [`it` column names](https://github.com/LyraCoreProject/LyraCore/blob/e5a6e53d0efa00311828e6b03a6a19a4b153bb66/importer/src/dump.rs).
 The reducer contract is [LyraCore PR 879](https://github.com/LyraCoreProject/LyraCore/pull/879).
 
 | VMaNGOS editor column | LyraCore column or conversion |
@@ -154,7 +154,7 @@ wearers' stats and sends item queries to connected clients.
 The Creature Editor reads `game_creature_template` and `game_creature_display` along with the
 spell tables below. Creature writes use only `operator_apply_creature_edits`, including the
 flight-path window's NPC flag change. LyraCore 0.1 defines the contract in
-[`creatures.rs`](https://github.com/LyraCoreProject/LyraCore/blob/60438b40d/module/src/operator_content/creatures.rs).
+[`creatures.rs`](https://github.com/LyraCoreProject/LyraCore/blob/b65b173c2/module/src/operator_content/creatures.rs).
 
 `lyracreaturefields.go` holds the 37 fields of `CreatureFields` and their editor names. A save reads
 that row again, applies changed values and submits the full row. Unmapped realm values stay
