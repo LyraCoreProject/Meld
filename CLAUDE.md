@@ -1,18 +1,17 @@
 # CLAUDE.md
 
 Meld: a 3D world/map editor (WoW/WC3-editor style). Desktop app built with Wails v3 (Go) and a
-Svelte 5 + TypeScript + Three.js frontend. It must stay **fast** and build on **Windows and Linux**.
+Svelte 5 + TypeScript + Three.js frontend. It must stay **fast** and build on **Windows, Linux and macOS**.
 
 ## This fork
 
 This is `LyraCoreProject/Meld`, LyraCore's fork of `Coldensjo/Meld`. Its `lyracore` branch is
-upstream's `main` plus LyraCore's World Editor support (LYRACORE.md), and `lyracore editor` in
-LyraCore builds the commit LyraCore pins in `.lyracore-editor-rev`.
+upstream's `main` plus [LyraCore's World Editor support](LYRACORE.md).
 
-- Commit LyraCore work to `lyracore` and push it to this fork, never to `Coldensjo/Meld`.
-- Take upstream's changes by merging `Coldensjo/Meld`'s `main` into `lyracore`.
-- File LyraCore work as issues on `LyraCoreProject/LyraCore`. The backlog, labels and owner pings
-  below are upstream's, for work on `Coldensjo/Meld`.
+- Open pull requests against `LyraCoreProject/Meld` on `lyracore`. Push only to the fork.
+- Take upstream changes by merging `Coldensjo/Meld`'s `main` into `lyracore`.
+- File LyraCore issues on `LyraCoreProject/LyraCore`. Upstream's issue automation applies only
+  to upstream work.
 
 ## Git workflow
 
@@ -22,8 +21,8 @@ LyraCore builds the commit LyraCore pins in `.lyracore-editor-rev`.
 - Before committing, make sure the project still builds and the relevant checks pass:
   - `make check` (go vet + svelte-check/tsc)
   - `make test`
-  - the build for the OS you are running on: `make build-windows` on Windows, `make build-linux` on
-    Linux. The other one cannot run here, so say so in the issue's closing comment.
+  - the build for your platform (`make build-windows`, `make build-linux` or `make build-darwin`).
+    Report which platforms you verified.
 
   If they fail, fix the problem first, or tell the user rather than committing broken code.
 - To redo a reverted commit, start from `git revert <the revert's hash>` (or cherry-pick the original
@@ -31,91 +30,11 @@ LyraCore builds the commit LyraCore pins in `.lyracore-editor-rev`.
   commit: that silently undoes every later change to them (#640's redo of #618 undid #461's prefs
   effect in `App.svelte`). Then check that `git diff <revert>^..HEAD -- <files>` shows only the
   intended change.
-- While the issue loop runs (it holds `<user cache>/Meld/loop.lock`; `cd frontend && bun probes/loop-lock.mjs`
-  shows it), a session outside the loop stages only its own hunks of a file the loop's worker also
-  changed, never the whole file: `git diff -- <file> > my.patch`, trim the patch to your hunks, then
-  `git apply --cached my.patch`. A whole-file stage commits the worker's uncommitted lines under your
-  message (#706). The same goes for the worker when another session has uncommitted edits in a file.
 - Match the style of existing commit messages: one sentence in the imperative mood that says what
   changed and why, e.g. "Save palette thumbnails through a Go binding instead of a POST, since
   WebKitGTK crashes on request bodies".
-- Commit to the current branch. At the end of every session, pull and push: `git pull --rebase
-  --autostash`, then `git push`. Never force push. If the pull conflicts or the push is rejected,
-  abort the rebase, leave the commits local and tell the user.
-- When a commit finishes an issue, end the message with a blank line and `Closes #<n>` before the
-  `Co-Authored-By` trailer.
-
-## Backlog: GitHub issues
-
-The backlog is the issues of `Coldensjo/Meld`, through `gh` (logged in on this machine); the issue loop
-(the `issue-loop` plugin, `/issue-loop:run`, configured in `.claude/issue-loop.md`) works through
-them. The old BACKLOG.md and PROGRESS.md (the loop's log up to 2026-10-15) are
-in the git history (`git show b47706b:PROGRESS.md`).
-
-- **Anything new goes in an issue**: a bug you find, an idea, a follow-up you leave for later. Search
-  first (`gh issue list --search`) and comment on an existing issue rather than filing a duplicate.
-  Don't build it unasked. Label it `value:H|M|L`, `effort:S|M|L`, one `area:` label, a `source:`
-  label (`owner` if the user asked for it, `loop` if you found it while working on another issue,
-  `gap` for a Noggit Red feature Meld lacks; those issues are the gap list; `external` for an issue
-  someone other than the owner opened, which always needs the owner's approval), and `bug` or `needs-approval` where they apply.
-- **Write issues for the next agent.** It starts cold, so the issue must hold what it needs: what and
-  why, then a `**Claude:** notes for the agent working on this.` comment (or a section in the body)
-  with the code to read (files and functions), the decisions that apply (`decision` issues, earlier
-  comments), how to verify it (a probe, a client test, a spot on the map) and the traps
-  you know of. Give a view to reproduce as a scene line (`window.__sceneText()` or Help > Copy Scene,
-  `Meld scene {...}`, loaded with `P.scene(line)`), never as camera numbers copied by hand: the line
-  holds the target and the prefs that move the camera (Follow the Ground), which the numbers lose. While working on an issue, comment anything a later session would otherwise have to
-  rediscover: a dead end, a finding about the client's format, where a half-done item stands.
-- **Before working on an issue**, read it with its comments (`gh issue view <n> --json title,body,labels,comments`; the plain `--comments` form prints nothing in the agent shells).
-- **Comments**: start every comment you write with `**Claude:**`. A comment by the owner (author
-  `Coldensjo`, not starting with `**Claude:**`) is an instruction for that item; comments by
-  `github-actions` are only pings. A decision about an item (the user's answer, or a choice you made
-  from Noggit Red or Benilla) goes in a comment on its issue; a decision that reaches beyond one item
-  becomes its own closed issue labelled `decision`. Before changing how a finished feature behaves,
-  search those: `gh issue list --state closed --label decision --search "<words>"`.
-- **When the owner is needed** (a question, a decision, something only they can do, such as a check
-  in the game), comment what you need from them, starting `**Claude:** @Coldensjo`, with the options
-  and your recommendation, and add the `owner-question` label. Claude posts through the owner's own
-  login, so the mention alone would not notify them; the label does: `.github/workflows/ping-owner.yml`
-  then mentions them as `github-actions[bot]`. Adding `needs-approval` pings them the same way. Add the
-  label after the comment, so the ping lands under it.
-- **Approval**: the owner approves a `needs-approval` issue by commenting `approved`, with any limits
-  after the word; `.github/workflows/approve.yml` then removes the label. Those limits are part of the
-  approval. Never remove `needs-approval` yourself without such a comment. A limit on *when* ("for
-  the backburner", "later") becomes the `backburner` label: approved, but picked only when nothing
-  else is eligible.
-- **When the work is done and committed**, comment `**Claude:** done in <hash>.` with Done, Verified
-  (checks run, and whether it was seen in the app) and Left (follow-ups as new issues), then close it
-  (`gh issue close <n>`). Partly done: comment what is left and keep it open. Dropped: label it
-  `parked` and close it as not planned, with the reason.
-- Pass bodies and comments with `--body-file`, so backticks and backslashes survive the shell.
-- Older items keep their B-number in the title (`B-182 ...`).
-
-## Folder layout (this machine)
-
-The tool chain lives in `C:\WoW` (moved there 2026-10-15, from `C:\Servers\Meld` and `C:\Servers\Software`):
-
-- `meld`: this repository.
-- `client`: the WoW 1.12.1 client (Meld's client folder, `wowPath`; Meld writes its `Data\patch-3.MPQ`).
-  The only copy on the machine: Benilla reads it too, through `WOW_DATA` (set for the user to `C:\WoW\client\Data`).
-- `vmangos`: the VMaNGOS server (confs in `run`, logs in `logs`, map data in `data`).
-- `mariadb`: the database it runs on (port 3307, data in `vmangos\database`; `mariadb\bin` is on the PATH).
-- `scripts`: the server scripts (`start-server.bat`, `stop-server.bat`, `apply-sql.bat`,
-  `restore-world.bat`, `update-maps.bat`), kept out of the vmangos clone. They find the other folders
-  relative to their own (`%~dp0..`), so moving all of `C:\WoW` needs no edits.
-- `benilla`: the Benilla client.
-- `blender`: Blender 5.2 LTS, portable (its settings and add-ons in `blender\portable`).
-- `noggit-red`: the Noggit Red map editor.
-- `backup`: files kept aside by hand (not a backup of the rest).
-
-`benilla`, `vmangos` and `noggit-red` are clones of other people's projects. Never commit to their
-upstream branches or push them. Our changes to vmangos (the extractor reading patch-3 to patch-9), to
-noggit-red (opening 1.12.1 clients) and to benilla (dialling IPv4 first, offered upstream as samwhosung/benilla#1385 from the branch
-`fix/dial-ipv4-first`) are on a branch named `local` in each; after a `git pull` on the upstream branch,
-rebase `local` onto it. A change of ours that upstream merges drops out of `local` in that rebase.
-
-Meld's config (`%APPDATA%\Meld\config.json`) holds absolute paths (`wowPath`, `vmangosPath`,
-`benillaPath`), so moving a folder means updating those.
+- Stage only your own changes. If a push is rejected, keep your commits and resolve the
+  conflict without force-pushing.
 
 ## Commands
 
@@ -123,6 +42,7 @@ Meld's config (`%APPDATA%\Meld\config.json`) holds absolute paths (`wowPath`, `v
 make dev             # the desktop window, hot reload (wails3 dev -config build/dev.yml; a Go change rebuilds it)
 make dev-page        # the browser page at http://localhost:34115 the probes drive: the app in Wails' server mode (build/dev-page.yml)
 make build-linux     # go build -tags "production gtk3" → build/bin/Meld
+make build-darwin    # macOS → build/bin/Meld
 make build-windows   # the .syso (icon, manifest) + go build -tags production → build/bin/Meld.exe
 make test            # go test ./internal/... ./cmd/... . + frontend unit tests (`bun test`); builds frontend/dist first when missing
 make check           # gofmt + go vet (same rule) + golangci-lint (skipped if missing) + bindings-check (frontend/bindings and lib/wails match the bound methods) + notices-check + (cd frontend && bun run lint && bun run check; lint is ESLint)
@@ -140,7 +60,7 @@ cd frontend && bun run build   # frontend only
   comment must say it did not run the client tests (`make test-full`), the probes that load client
   assets, the benchmark or the Windows build.
 - Linux builds with `-tags gtk3` (the Makefile's `LINUX_TAGS`): Wails v3 defaults to GTK4 and WebKitGTK 6.0,
-  and the owner's Linux machine has only webkit2gtk-4.1. Wails v3.1 drops gtk3.
+  and the Linux build targets WebKitGTK 4.1. Wails v3.1 drops gtk3.
 - Bun runs the frontend tooling (install, scripts, tests; Vite, svelte-check and tsc run with `bun --bun`, which
   keeps them off Node). Its lockfile `frontend/bun.lock` is the only one: don't add npm/yarn/pnpm lockfiles.
   Vite stays: `bun-plugin-svelte` can't run the `tagRoots` preprocessor the F8 overlay needs (#297).
@@ -291,15 +211,9 @@ Breaking one of these breaks things far from where you work.
 - UI styling: plain CSS with the tokens in `frontend/src/app.css` (dark editor theme). No UI
   framework dependency.
 - Avoid per-frame allocations in hot paths (brush loops, `frame()`). Reuse vectors and buffers.
-- In agent shells, an unquoted heredoc delimiter (`<<EOF`) expands `$` and backticks and halves
-  backslashes; a quoted one (`<<'EOF'`) protects `$` and backticks, so a commit message or a
-  `--body-file` with backticks is fine that way. It still halves doubled backslashes in the agents'
-  Git Bash (`\\` comes out as `\`), so write any text with backslashes (client paths) with the Write and
-  Edit tools, never a heredoc, and write multi-line source and edit scripts that way too: a long code
-  block in a command can also trip the harness's own command parser.
 - The app ships asset-free. All models and textures come from the user's own WoW install at
   runtime; there are no built-in prefabs. The one exception is the helper shapes (`models/helpers.ts`,
-  types `helper:*`, the owner's decision): generated cubes, discs, spheres and a human-height post,
+  types `helper:*`): generated cubes, discs, spheres and a human-height post,
   placed as visual aids, saved in the map and never exported (`exportInput`, `regionObjects` and the
   object list leave them out).
 
@@ -327,5 +241,5 @@ Breaking one of these breaks things far from where you work.
 ## Platform notes
 
 - Linux/Wayland: `env_linux.go` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Without it, WebKitGTK
-  crashes with "Error 71 (Protocol error)" on this KDE Wayland machine.
+  crashes with "Error 71 (Protocol error)" on affected KDE Wayland systems.
 - Windows uses WebView2 (Chromium) and has no cgo requirement, so it cross-compiles from Linux.

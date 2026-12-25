@@ -13,9 +13,11 @@ Native Host serves. With a Realm set, Meld ignores saved server folders and the 
 database configuration. Disconnect an active external database before choosing a Realm.
 Clearing the Realm makes the saved folder available again.
 
-- **`lyracore editor`** (LyraCore's CLI) builds this fork at the commit LyraCore pins and starts it on the
-  local realm with `MELD_LYRACORE_URL`, `MELD_LYRACORE_DATABASE`, `MELD_LYRACORE_TOKEN_FILE` (the path
-  of the realm's owner token, read again at each call) and `MELD_WOW_PATH` (the client folder). They
+- **`lyracore editor`** (LyraCore's CLI) runs the bundled editor in an Official Release. In a
+  source checkout it builds and caches the commit pinned in `.lyracore-editor-rev`. Both start
+  Meld on the local realm with `MELD_LYRACORE_URL`, `MELD_LYRACORE_DATABASE`, `MELD_LYRACORE_TOKEN_FILE` (the path
+  of the realm's owner token, read again at each call) and, when client data is configured,
+  `MELD_WOW_PATH` (the client folder). Otherwise Meld uses its remembered client folder. These settings
   hold for that session only (`lyraSession` in `app_lyracore.go`, `NewApp`), nothing is saved, and the
   LyraCore Realm dialog shows them read-only. With `MELD_LYRACORE_PROJECT` and `MELD_LYRACORE_URL`
   set, Meld opens or creates the named Realm project folder for this session and pairs it with the
